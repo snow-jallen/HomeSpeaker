@@ -5,7 +5,7 @@ This file describes the release pipeline the maintainer uses to keep their own R
 ## How a release flows
 
 1. A push to `master` (or a `20*.*.*` tag) runs `build-and-push.yml`. It builds a multi-architecture image (linux/arm64 and linux/amd64) on top of the prebuilt base image `ghcr.io/<owner>/homespeaker-base:latest` and pushes it to `ghcr.io/<owner>/homespeaker` as `latest`, as `YYYY.M.D-<sha>`, and as the tag name for tag builds. The owner name is lowercased.
-2. When the build succeeds, `deploy.yml` runs once per entry in `DEPLOY_TARGETS`, on that entry's self-hosted runner. It logs in to GHCR, checks for Docker Compose 2.24 or newer (and fails before stopping anything if it is older), renews the Tailscale certificate, writes a `.env`, pulls, restarts with the HTTPS overlay, waits for the site and refreshes the touchscreen browser.
+2. When the build succeeds, `deploy.yml` runs once per entry in `DEPLOY_TARGETS`, on that entry's self-hosted runner. It logs in to GHCR, checks for Docker Compose 2.24 or newer (and fails before stopping anything if it is older), renews the Tailscale certificate, writes a `.env`, pulls, restarts with the HTTPS overlay, waits for the site and refreshes the touchscreen browser: on a Wayland (labwc) desktop it restarts Chromium with the command line it was running with, on X11 it presses F5 in the Chromium window with xdotool.
 3. `build-base-image.yml` rebuilds the base image (sox, ffmpeg, vlc) when `Dockerfile.base` changes on `master`, or when dispatched by hand. Dispatch it once for a new owner or fork, and wait for it to finish, before the first app build.
 
 Forks do not deploy: `deploy.yml` is skipped while the `DEPLOY_TARGETS` repository variable is unset.
