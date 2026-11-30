@@ -1,386 +1,185 @@
-# HomeSpeaker REST API Documentation
-
-This document describes the REST API endpoints that provide an alternative to the gRPC interface for the HomeSpeaker system.
-
-## Base URL
-
-Most endpoints are prefixed with `/api/homespeaker/`.
-
-Example: `https://localhost:7072/api/homespeaker/songs`
-
-## Features
-
-- **Complete gRPC Parity**: All gRPC functionality available via REST
-- **OpenAPI Documentation**: Automatic Swagger documentation generation
-- **Comprehensive Logging**: Structured logging with correlation IDs
-- **Distributed Tracing**: Full Activity/span telemetry support
-- **Error Handling**: Proper HTTP status codes and error responses
-- **Type Safety**: Strong typing with request/response models
-
-## Endpoints Overview
-
-### Song Management
-- `GET /songs` - Get all songs or filter by folder
-- `PUT /songs/{id}` - Update song metadata
-- `DELETE /songs/{id}` - Delete a song
-- `POST /songs/{id}/play` - Play a specific song
-- `POST /songs/{id}/enqueue` - Add song to queue
-
-### Player Controls
-- `GET /player/status` - Get current player status
-- `POST /player/control` - Control playback (play/pause/stop/skip/volume)
-- `POST /player/remove-from-playlist` - Remove the playing song from the playlist being played, and skip it
-- `POST /folders/{path}/play` - Play all songs in a folder
-- `POST /folders/{path}/enqueue` - Add folder to queue
-- `POST /stream/play` - Play an internet radio stream
-- `POST /backlight/toggle` - Toggle device backlight
-
-### Playlist Management
-- `GET /playlists` - Get all playlists
-- `POST /playlists/{name}/play` - Play a playlist
-- `PUT /playlists/{oldName}/rename` - Rename a playlist
-- `DELETE /playlists/{name}` - Delete a playlist
-- `POST /playlists/{name}/songs` - Add song to playlist
-- `DELETE /playlists/{name}/songs` - Remove song from playlist
-- `PUT /playlists/{name}/reorder` - Reorder playlist songs
-
-### Queue Management
-- `GET /queue` - Get current play queue
-- `PUT /queue` - Update entire queue
-- `POST /queue/shuffle` - Shuffle the queue
-- `DELETE /queue` - Clear the queue
-
-### YouTube Integration
-- `GET /youtube/search` - Search YouTube videos
-- `POST /youtube/cache` - Cache a YouTube video
-- `POST /youtube/download` - Download a pasted video or playlist link
-- `GET /youtube/downloads` - The download queue
-
-### Diagnostics
-- `GET /api/diagnostics` - CPU, memory, disk I/O and container memory pressure sampled every 15 s for the last hour, recent library rescans (with what triggered each and how much they read) and warning/error counts by category. Open from the machine itself (`docker exec homespeaker curl -s localhost/api/diagnostics`); other callers need the admin PIN cookie when a PIN is set.
-
-### Play by Name
-Used by Siri's "Play King's Singers on Home Speaker". `query` is what was said; optional `kind` (`Playlist`, `Stream`, `Artist`, `Album`, `Song`) is a hint; optional `artist` narrows songs and albums. Both return `{ kind, name, artist }`, or 404 when nothing matches.
-- `GET /media/match?query=&kind=&artist=` - Find the playlist, radio stream, artist, album or song a spoken name means
-- `POST /media/play?query=&kind=&artist=` - Play that match in place of what's playing
-
-## Detailed Endpoint Documentation
-
-### Song Management
-
-#### GET /api/homespeaker/songs
-Get all songs or songs from a specific folder.
-
-**Query Parameters:**
-- `folder` (optional): Filter songs by folder path
-
-**Response:** Array of Song objects
-```json
-[
-  {
-    "songId": 1,
-    "name": "Song Title",
-    "path": "/music/artist/song.mp3",
-    "album": "Album Name",
-    "artist": "Artist Name"
-  }
-]
-```
-
-#### POST /api/homespeaker/songs/{songId}/play
-Start playing the specified song immediately.
-
-**Path Parameters:**
-- `songId`: ID of the song to play
-
-**Response:** 200 OK with success message
-
-#### PUT /api/homespeaker/songs/{songId}
-Update song metadata (name, artist, album).
-
-**Path Parameters:**
-- `songId`: ID of the song to update
-
-**Request Body:**
-```json
-{
-  "name": "New Song Title",
-  "artist": "New Artist",
-  "album": "New Album"
-}
-```
-
-### Player Controls
-
-#### GET /api/homespeaker/player/status
-Get current player status including playback position, current song, and volume.
-
-**Response:**
-```json
-{
-  "elapsed": "00:02:30",
-  "remaining": "00:01:45",
-  "stillPlaying": true,
-  "percentComplete": 0.58,
-  "currentSong": {
-    "songId": 1,
-    "name": "Current Song",
-    "path": "/music/song.mp3",
-    "album": "Album",
-    "artist": "Artist"
-  },
-  "volume": 75,
-  "playingPlaylist": "Sunday Morning"
-}
-```
-
-`playingPlaylist` names the playlist the playing song came from while a playlist is being played, else null.
-
-#### POST /api/homespeaker/player/remove-from-playlist
-Takes the playing song out of the playlist being played (an approved playlist suggestion for it becomes rejected) and
-skips to the next song. 204 on success, 409 when no playlist is playing.
-
-#### POST /api/homespeaker/player/control
-Control player operations like play, pause, stop, skip, and volume.
-
-**Request Body:**
-```json
-{
-  "stop": false,
-  "play": true,
-  "clearQueue": false,
-  "skipToNext": false,
-  "setVolume": true,
-  "volumeLevel": 80
-}
-```
-
-#### POST /api/homespeaker/folders/{*folderPath}/play
-Play all songs from the specified folder.
-
-**Path Parameters:**
-- `folderPath`: Path to the folder (supports subdirectories)
-
-### Playlist Management
-
-#### GET /api/homespeaker/playlists
-Get all playlists with their songs.
-
-**Response:** Array of Playlist objects
-```json
-[
-  {
-    "playlistName": "My Favorites",
-    "songs": [
-      {
-        "songId": 1,
-        "name": "Song 1",
-        "path": "/music/song1.mp3",
-        "album": "Album 1",
-        "artist": "Artist 1"
-      }
-    ]
-  }
-]
-```
-
-#### POST /api/homespeaker/playlists/{playlistName}/songs
-Add a song to the specified playlist.
-
-**Path Parameters:**
-- `playlistName`: Name of the playlist
-
-**Request Body:**
-```json
-{
-  "songPath": "/music/artist/song.mp3"
-}
-```
-
-#### PUT /api/homespeaker/playlists/{playlistName}/reorder
-Change the order of songs in a playlist.
-
-**Request Body:**
-```json
-{
-  "songPaths": [
-    "/music/song2.mp3",
-    "/music/song1.mp3",
-    "/music/song3.mp3"
-  ]
-}
-```
-
-### Queue Management
-
-#### GET /api/homespeaker/queue
-Get all songs currently in the playback queue.
-
-**Response:** Array of Song objects
-
-#### PUT /api/homespeaker/queue
-Replace the current queue with the provided list of songs.
-
-**Request Body:**
-```json
-{
-  "songs": [
-    "/music/song1.mp3",
-    "/music/song2.mp3"
-  ]
-}
-```
-
-### YouTube Integration
-
-#### GET /api/homespeaker/youtube/search
-Search YouTube for videos matching the search term.
-
-**Query Parameters:**
-- `q`: Search term
-
-**Response:** Array of VideoDto objects
-```json
-[
-  {
-    "title": "Video Title",
-    "id": "video_id",
-    "url": "https://youtube.com/watch?v=video_id",
-    "thumbnail": "https://img.youtube.com/vi/video_id/default.jpg",
-    "author": "Channel Name",
-    "duration": "00:03:45"
-  }
-]
-```
-
-#### POST /api/homespeaker/youtube/cache
-Download and cache a YouTube video for offline playback.
-
-**Request Body:**
-```json
-{
-  "video": {
-    "title": "Video Title",
-    "id": "video_id",
-    "url": "https://youtube.com/watch?v=video_id",
-    "thumbnail": "https://img.youtube.com/vi/video_id/default.jpg",
-    "author": "Channel Name",
-    "duration": "00:03:45"
-  }
-}
-```
-
-**Response:** 202 Accepted (the video joins the download queue)
-
-#### POST /api/homespeaker/youtube/download
-Download a pasted YouTube link: one video, or every video on a playlist (up to 500). A
-`watch?v=…&list=…` link counts as the playlist, except YouTube's generated mixes (`list=RD…`).
-Playlist videos are saved to `YouTube Cache/<playlist title>/` with the playlist title as their album
-and numbered in playlist order; a single video goes in `YouTube Cache/`. Videos already queued or
-saved are skipped, so pasting a playlist again only fetches what's missing.
-
-**Request Body:**
-```json
-{ "url": "https://www.youtube.com/playlist?list=PL..." }
-```
-
-**Response:** 202 Accepted `{ "playlistTitle": "Road Trip", "total": 21, "queued": 21 }`;
-400 if the text isn't a YouTube link, 503 without ffmpeg, 502 if YouTube can't be read.
-
-#### GET /api/homespeaker/youtube/downloads
-Queued, running and recently finished downloads, in order:
-
-```json
-[{ "videoId": "abc", "title": "Song", "collection": "Road Trip", "status": "Downloading", "progress": 0.42, "error": null }]
-```
-
-`status` is `Queued`, `Downloading`, `Done`, `AlreadyHad`, `Failed` or `Cancelled`.
-
-## Error Handling
-
-All endpoints return appropriate HTTP status codes:
-
-- `200 OK` - Successful operation
-- `201 Created` - Resource created successfully
-- `202 Accepted` - Request accepted for processing
-- `400 Bad Request` - Invalid request parameters
-- `404 Not Found` - Requested resource not found
-- `500 Internal Server Error` - Server error with details
-
-Error responses include a problem details object:
-```json
-{
-  "type": "https://tools.ietf.org/html/rfc7231#section-6.5.1",
-  "title": "Bad Request",
-  "status": 400,
-  "detail": "Invalid song ID provided"
-}
-```
-
-## Logging and Telemetry
-
-All endpoints include:
-- **Structured Logging**: Request/response details with correlation IDs
-- **Activity Tracing**: Distributed tracing spans for performance monitoring
-- **Performance Metrics**: Execution time and success/failure rates
-- **Error Tracking**: Detailed error information with stack traces
-
-## Authentication
-
-Currently, the API does not require authentication. In production deployments, consider adding:
-- API key authentication
-- JWT token validation
-- Rate limiting
-- CORS configuration
-
-## OpenAPI/Swagger Documentation
-
-When running in development mode, interactive API documentation is available at:
-- `/swagger/index.html` - Swagger UI
-- `/swagger/v1/swagger.json` - OpenAPI specification
-
-## Examples
-
-See the `Examples/HomeSpeakerRestClient.cs` file for complete C# client examples demonstrating how to use all endpoints.
-
-### Quick Start Example
-
-```csharp
-using var httpClient = new HttpClient();
-var baseUrl = "https://localhost:7072";
-
-// Get all songs
-var response = await httpClient.GetAsync($"{baseUrl}/api/homespeaker/songs");
-var songs = await response.Content.ReadFromJsonAsync<Song[]>();
-
-// Play the first song
-if (songs?.Length > 0)
-{
-    await httpClient.PostAsync($"{baseUrl}/api/homespeaker/songs/{songs[0].SongId}/play", null);
-}
-
-// Get player status
-var statusResponse = await httpClient.GetAsync($"{baseUrl}/api/homespeaker/player/status");
-var status = await statusResponse.Content.ReadFromJsonAsync<PlayerStatus>();
-```
-
-## Migration from gRPC
-
-The REST API provides complete feature parity with the gRPC interface:
-
-| gRPC Method | REST Endpoint | Notes |
-|-------------|---------------|-------|
-| `GetSongs` | `GET /songs` | Supports folder filtering |
-| `PlaySong` | `POST /songs/{id}/play` | Direct song playback |
-| `EnqueueSong` | `POST /songs/{id}/enqueue` | Add to queue |
-| `GetPlayerStatus` | `GET /player/status` | Current playback info |
-| `PlayerControl` | `POST /player/control` | All control operations |
-| `GetPlaylists` | `GET /playlists` | All playlist data |
-| `PlayPlaylist` | `POST /playlists/{name}/play` | Start playlist |
-| `SearchVideo` | `GET /youtube/search` | YouTube search |
-| `CacheVideo` | `POST /youtube/cache` | Background download |
-
-The main differences:
-- **Streaming**: gRPC streaming is replaced with paginated results or background operations
-- **Real-time Updates**: Consider using SignalR for real-time player events
-- **Binary Data**: File streaming uses standard HTTP range requests
+# HomeSpeaker REST API
+
+Every speaker (each Raspberry Pi) runs its own server; there is no central one. The iOS/watch app
+(`HomeSpeakerMobile/Shared/APIClient.swift`), Siri shortcuts and the web UI's browser-side scripts use this API.
+
+## Basics
+
+- **Base URL**: the speaker itself. In Docker it listens on port 80 (443 with the HTTPS overlay).
+  Locally: `http://0.0.0.0:5280` (`--launch-profile http`) or `https://localhost:7238` / `http://localhost:5028`
+  (`--launch-profile https`).
+- **JSON**: camelCase property names. Request bodies are matched case-insensitively.
+- **OpenAPI**: `GET /openapi/v1.json`, in the Development environment only. There is no Swagger UI.
+- **Errors**: a `4xx` carries a short message or an RFC 7807 problem (`application/problem+json`); validation
+  failures are a validation problem with an `errors` map. An unexpected failure is a generic `500` problem with a
+  `traceId`; the details go to the server log, never the response.
+- **Auth**: there is none for the household API. Routes marked **Admin** need the `Admin` policy: open while no
+  admin PIN is set; with a PIN, they need the `hs-admin` cookie from unlocking (`/unlock`, `POST /api/admin/unlock`).
+  Without it the request is refused (a redirect to `/unlock` or a 401/403, never a success).
+- **Contract**: routes, verbs and JSON field names the iOS app uses never change except additively.
+  `ApiRouteTableTests` (route table snapshot) and `ApiContractTests` (JSON shapes) guard them.
+- **Feature modules**: temperature, blood sugar, forecast, anchors and push routes exist only when that module is
+  configured (`GET /api/features` says which are on); otherwise they 404.
+
+## Songs — `/api/homespeaker`
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/songs?folder={text}` | All songs (`songId`, `name`, `path`, `album`, `artist`), optionally those whose path contains `folder` |
+| PUT | `/songs/{songId}` | Rewrite the file's tags. Body `{ "name", "artist", "album" }` |
+| DELETE | `/songs/{songId}` | **Admin.** Moves the file out of the library (soft delete) and rescans. 404 for an unknown id |
+| POST | `/songs/{songId}/play` | Play now. `{ success, song }` |
+| POST | `/songs/{songId}/enqueue` | Add to the queue. `{ success, song }` |
+| POST | `/songs/play-by-artist?artist={name}` | Replace the queue with the artist's songs (album, then title order). `{ success, songCount, artist }` |
+| POST | `/songs/enqueue-by-artist?artist={name}` | Queue the artist's songs |
+| POST | `/songs/play-by-album?album={name}` | Replace the queue with the album |
+| POST | `/songs/enqueue-by-album?album={name}` | Queue the album |
+| POST | `/folders/{folder}/play` | Play every song whose path contains `folder` (one path segment) |
+| POST | `/folders/{folder}/enqueue` | Queue them |
+
+## Album art — `/api/homespeaker`
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/songs/{songId}/art` | The embedded picture. Its type comes from its bytes (JPEG, PNG, GIF or WebP; anything else is a 404), served with `Content-Security-Policy: sandbox; default-src 'none'`, `X-Content-Type-Options: nosniff`, an `ETag`/`Last-Modified` (`If-None-Match` gives 304) and `Cache-Control: public, max-age=86400`. 404s are cached for 5 minutes |
+| PUT | `/albums/art?album={name}` | Body: the raw image, a JPEG or PNG of at most 5 MB (413 over that). The `Content-Type` is ignored; anything that isn't really a JPEG/PNG is a 400. Embedded as the front cover of every song on the album. `{ success, songsUpdated, album }` |
+
+The admin album-art review page (`/album-art`) searches online covers; that runs inside the server, not over this API.
+
+## Player — `/api/homespeaker`
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/player/status` | `elapsed`, `remaining` (TimeSpan strings), `stillPlaying`, `percentComplete`, `currentSong`, `volume`, `sleepTimerActive`, `sleepTimerRemainingMinutes`, `repeatMode`, `isStream`, `streamName`, `playingPlaylist` |
+| GET | `/player/events` | Server-sent events: an `event: status` with the status above on connect, on every material change (song, play state, volume, repeat, sleep timer) and every 10 s as a heartbeat |
+| POST | `/player/control` | Body `{ stop, play, clearQueue, skipToNext, setVolume, volumeLevel }`; each true flag runs in that order. Volume is clamped to 0-100 |
+| POST | `/player/remove-from-playlist` | Take the playing song out of the playlist being played and skip it. 204, or 409 when no playlist is playing |
+| POST | `/stream/play` | Body `{ "streamUrl": "https://..." }` (absolute http/https, else 400) |
+| POST | `/player/sleep` | Body `{ "minutes": 30 }`, 1-720 (else 400). `{ success, minutes }` |
+| DELETE | `/player/sleep` | Cancel the sleep timer |
+| PUT | `/player/repeat` | Body `{ "enabled": true }`. `{ success, repeatMode }` |
+
+## Queue — `/api/homespeaker`
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/queue` | The queued songs |
+| PUT | `/queue` | Body `{ "songs": ["/music/a.mp3", ...] }` (paths) replaces the queue |
+| POST | `/queue/shuffle` | Shuffle |
+| DELETE | `/queue` | Clear |
+
+## Playlists — `/api/homespeaker`
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/playlists` | `[{ name, alwaysShuffle, songs: [song] }]` |
+| POST | `/playlists/{name}/play` | Play it (the status then reports `playingPlaylist`) |
+| PUT | `/playlists/{oldName}/rename` | Body `{ "newName" }` (required) |
+| DELETE | `/playlists/{name}` | Delete the playlist (the songs stay in the library) |
+| POST | `/playlists/{name}/songs` | Body `{ "songPath" }`; creates the playlist if needed |
+| DELETE | `/playlists/{name}/songs` | Body `{ "songPath" }` |
+| PUT | `/playlists/{name}/reorder` | Body `{ "songPaths": [...] }` in the new order |
+
+## Radio — `/api/homespeaker/radio` and `/api/streams`
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/api/homespeaker/radio` | `[{ id, name, url, faviconFileName, playCount, displayOrder }]` |
+| POST | `/api/homespeaker/radio/{id}/play` | Play the station (counts a play) |
+| POST | `/api/homespeaker/radio` | Body `{ name, url, faviconFileName?, faviconUrl? }`. 201 with the station. `faviconFileName` (an uploaded file) wins over `faviconUrl` (downloaded) |
+| PUT | `/api/homespeaker/radio/{id}` | Same body; omit both favicon fields to keep the art |
+| DELETE | `/api/homespeaker/radio/{id}` | 204 |
+| GET | `/api/streams/image-search?q={text}` | Candidate station images from the web |
+| POST | `/api/streams/upload-image` | Multipart field `file`: PNG, JPEG, GIF, ICO or WebP (checked by its bytes), under 2 MB. `{ filename }`, then served from `/favicons/{filename}` |
+
+## YouTube — `/api/homespeaker/youtube`
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/youtube/search?q={text}` | `[{ title, id, url, thumbnail, author, duration }]`; 400 without `q` |
+| POST | `/youtube/{videoId}/play?title={title}` | Stream the audio now. 400 for an invalid video id, 502 when YouTube refuses |
+| POST | `/youtube/cache` | Body `{ "video": { title, id, ... } }`: download that video into `YouTube Cache/` as an MP3 (queued, 202). 400 for an invalid id |
+| POST | `/youtube/download` | **Admin.** Body `{ "url" }`: a video or playlist link; queues every video (202, `{ playlistTitle, total, queued }`). 503 without ffmpeg, 502 when the link can't be read |
+| GET | `/youtube/downloads` | The download queue: `[{ videoId, title, collection, status, progress, error }]` |
+| GET | `/youtube/ffmpeg-status` | `{ available }` |
+
+## Play by name (Siri) — `/api/homespeaker/media`
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/media/match?query={text}&kind={Playlist\|Stream\|Artist\|Album\|Song}&artist={name}` | The best match `{ kind, name, artist }`, or 404. `kind` and `artist` are hints |
+| POST | `/media/play?query=...` | Plays the best match in place of what's playing; same response |
+
+## Music files and history — `/api/music`
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/api/music/{songId}` | The audio file, with Range (seeking), `ETag` and `Last-Modified` |
+| GET | `/api/music/recently-played?limit=20` | Newest first: `[{ songId, name, path, album, artist, playedAt }]` (`playedAt` UTC). `limit` is clamped to 1-200 |
+| GET | `/api/homespeaker/offline/media?songPath={path}` | A song's MP3 for offline use on a phone, with Range, `ETag` and `Last-Modified` (304 on `If-None-Match`) |
+
+## iOS Live Activities and push
+
+| Method | Route | Notes |
+|---|---|---|
+| PUT | `/api/homespeaker/live-activities/{activityId}` | Body `{ "pushToken" }`: keep this Live Activity updated by APNs for 12 h (204) |
+| DELETE | `/api/homespeaker/live-activities/{activityId}` | Stop (204, even if unknown) |
+| PUT | `/api/homespeaker/push/installations/{installationId}` | Push module. Register a device: `{ installationId, platform, deviceToken, deviceName?, bundleId? }` |
+| GET | `/api/homespeaker/push/installations/{installationId}` | Push module. `{ installationId, platform, isRegistered, bundleId, deviceTokenUpdatedUtc }` |
+| POST | `/api/push/devices/register` | Push module (older clients) |
+| DELETE | `/api/push/devices/{installationId}` | Push module |
+
+## Features and household widgets
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/api/features` | `{ temperatureEnabled, bloodSugarEnabled, forecastEnabled, anchorsEnabled, pushEnabled, temperatureUnit ("F"\|"C"), photosEnabled }` |
+| GET | `/api/temperature` | Temperature module. Rooms, outside/indoor, window advice (°F) |
+| GET | `/api/temperature/capabilities` | Temperature module. Govee device capabilities |
+| GET | `/api/temperature/sensors` | Temperature module. Bluetooth sensors heard |
+| POST | `/api/temperature/readings` | Temperature module, hub only (409 elsewhere): up to 64 Bluetooth readings from another speaker |
+| POST | `/api/temperature/refresh`, DELETE `/api/temperature/cache` | Temperature module |
+| GET | `/api/bloodsugar` | Nightscout module. Current reading, staleness |
+| POST | `/api/bloodsugar/refresh`, DELETE `/api/bloodsugar/cache` | Nightscout module |
+| GET | `/api/forecast` | Forecast module. Tonight's low, today's and tomorrow's high |
+| POST | `/api/forecast/refresh`, DELETE `/api/forecast/cache` | Forecast module |
+
+## Anchors — `/api/anchors` (anchors module)
+
+| Method | Route |
+|---|---|
+| GET | `/board?from={date}&to={date}` |
+| GET, POST | `/people` |
+| PUT | `/people/order` |
+| PUT, DELETE | `/people/{personId}` |
+| GET | `/people/{personId}/day?date={date}` |
+| POST | `/people/{personId}/anchors` |
+| PUT | `/people/{personId}/anchors/order` |
+| PUT | `/anchors/{anchorId}` |
+| POST | `/anchors/{anchorId}/retire`, `/anchors/{anchorId}/restore` |
+| PUT | `/anchors/{anchorId}/days/{date}` (tick or untick a day; newest `clientUpdatedAt` wins) |
+
+The feed contract between speakers and an external anchor source is `docs/anchor-feed.md`.
+
+## Ambient photos — `/api/photos`
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/api/photos/next` | The next slide, or 204 when there are none |
+| GET | `/api/photos/{id}.jpg` | A cached photo (immutable) |
+| GET | `/api/photos/{id}/video` | An album video, from the prefetch cache or proxied live from Immich, with Range |
+| POST | `/api/photos/{id}/hide` | Never show this photo again |
+| POST | `/api/photos/sync` | Sync from the photo source now (202) |
+
+## Settings, admin and diagnostics
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/api/settings` | **Admin.** Editable settings (secrets show only whether they're set) |
+| PUT | `/api/settings` | **Admin.** Body: a map of setting keys (allow-list in `Settings/SettingKeys.cs`) to values |
+| POST | `/api/settings/restart` | **Admin.** Restart the app to apply settings |
+| POST | `/api/admin/unlock` | Form `pin`, `returnUrl` (with antiforgery token): sets the admin cookie. 5 wrong tries a minute, then a 60 s lockout |
+| POST | `/api/admin/lock` | Form post: clears the admin cookie |
+| GET | `/admin-check` | **Admin.** 204 when the caller is admin |
+| GET | `/api/diagnostics` | CPU, memory, disk I/O and memory pressure for the last hour, recent library rescans, warning/error counts. Open from the box itself (`docker exec homespeaker curl -s localhost/api/diagnostics`), **Admin** otherwise |
+| GET | `/health`, `/alive` | Health checks (`/alive` skips the database; Docker's HEALTHCHECK uses it) |
