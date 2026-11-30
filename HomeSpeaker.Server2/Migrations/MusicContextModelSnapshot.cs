@@ -531,31 +531,6 @@ namespace HomeSpeaker.Server2.Migrations
                     b.ToTable("RadioStreams");
                 });
 
-            modelBuilder.Entity("HomeSpeaker.Server2.Data.Thumbnail", b =>
-                {
-                    b.Property<int>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("Album")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Artist")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("ThumbnailUrl")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("Artist", "Album");
-
-                    b.ToTable("Thumbnails");
-                });
-
             modelBuilder.Entity("HomeSpeaker.Server2.Data.AnchorEntity", b =>
                 {
                     b.HasOne("HomeSpeaker.Server2.Data.AnchorPersonEntity", "Person")

@@ -28,7 +28,6 @@ public class MusicContext : DbContext
             type => type.Namespace == typeof(PlaylistConfiguration).Namespace);
     }
 
-    public DbSet<Thumbnail> Thumbnails { get; set; }
     public DbSet<Playlist> Playlists { get; set; }
     public DbSet<PlaylistItem> PlaylistItems { get; set; }
     public DbSet<Impression> Impressions { get; set; }
