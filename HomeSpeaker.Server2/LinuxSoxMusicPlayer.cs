@@ -1,21 +1,42 @@
-using System.Collections.Concurrent;
-using System.Diagnostics;
-using System.Text;
 using CliWrap.Buffered;
+using HomeSpeaker.Server2.Player;
 using HomeSpeaker.Server2.Services;
 using HomeSpeaker.Shared;
 
 namespace HomeSpeaker.Server2;
 
+/// <summary>
+/// The Raspberry Pi player: songs through sox <c>play</c>, streams through <c>cvlc</c>, volume through
+/// <c>amixer</c>. Queue, repeat, sleep timer, retries and stream reconnects live in <see cref="PlaybackEngine"/>.
+/// </summary>
 public class LinuxSoxMusicPlayer : IMusicPlayer, IDisposable
 {
+    /// <summary>How long a volume read is reused before <c>amixer</c> runs again.</summary>
+    public static readonly TimeSpan VolumeMaxAge = TimeSpan.FromSeconds(2);
+
+    /// <summary>The audio device is re-detected at most this often while <c>amixer</c> keeps failing.</summary>
+    public static readonly TimeSpan RedetectInterval = TimeSpan.FromMinutes(1);
+
+    // The speaker is inaudible below ~40% on the ALSA mixer, so slider values
+    // 1-100 map onto the usable 40-100 ALSA range. Slider 0 is true silence
+    // (ALSA 0%) rather than the floor, so dragging to zero actually mutes
+    // instead of leaving the speaker playing at 40%. Raw levels between 1 and
+    // 39 - reachable only from outside the app, e.g. the physical volume knob -
+    // read back as slider 1 (quiet-but-audible, distinct from mute); the old
+    // behavior clamped that whole band to slider 0, so dragging a UI slider
+    // showing "0" would jump the hardware back up to the floor.
+    private const int VolumeFloor = 40;
+    private const int AmixerFailuresBeforeRedetect = 3;
+    private const int DefaultVolume = 50;
+
     private readonly ILogger<LinuxSoxMusicPlayer> logger;
     private readonly Mp3Library library;
     private readonly AudioDeviceDetector audioDeviceDetector;
     private readonly TimeProvider timeProvider;
-    private Process? playerProcess;
+    private readonly PlaybackEngine engine;
+    private readonly VolumeCache volumeCache;
+    private volatile bool deviceDetectionComplete;
     private bool disposed;
-    private bool deviceDetectionComplete;
 
     // Volume set/get coordination. amixer only offers ~1% granularity over the
     // 40-100 usable range, so the 0-100 slider can't be losslessly round-tripped
@@ -28,277 +49,80 @@ public class LinuxSoxMusicPlayer : IMusicPlayer, IDisposable
     // knob was turned), we fall through to recomputing from the raw reading so
     // real external changes still show up.
     private readonly SemaphoreSlim volumeSetLock = new(1, 1);
-    private readonly object volumeCacheLock = new();
+    private readonly Lock volumeMappingLock = new();
     private int volumeRequestVersion;
     private int appliedVolumeVersion;
     private int lastRequestedSliderLevel = -1;
     private int? lastSetActualLevel;
     private int? lastSetSliderLevel;
     private int consecutiveAmixerFailures;
-    private bool redetectInProgress;
+    private int redetectInProgress;
+    private long lastRedetectUtcTicks;
 
     public LinuxSoxMusicPlayer(ILogger<LinuxSoxMusicPlayer> logger, Mp3Library library, ILoggerFactory loggerFactory, AudioDeviceDetector audioDeviceDetector, TimeProvider timeProvider)
     {
+        ArgumentNullException.ThrowIfNull(loggerFactory);
         this.logger = logger;
         this.library = library;
         this.audioDeviceDetector = audioDeviceDetector;
         this.timeProvider = timeProvider;
-        icyReader = new IcyMetadataReader(loggerFactory.CreateLogger<IcyMetadataReader>());
-        icyReader.TitleChanged += title =>
-        {
-            if (currentSong != null)
-            {
-                currentSong = currentSong with { Name = title };
-            }
-        };
+        engine = new PlaybackEngine(
+            new LinuxPlaybackLauncher(audioDeviceDetector, loggerFactory.CreateLogger<LinuxPlaybackLauncher>()),
+            timeProvider,
+            loggerFactory.CreateLogger<PlaybackEngine>(),
+            new IcyMetadataReader(loggerFactory.CreateLogger<IcyMetadataReader>()));
+        engine.PlayerEvent += (_, message) => PlayerEvent?.Invoke(this, message);
+        volumeCache = new VolumeCache(timeProvider, VolumeMaxAge, readHardwareVolumeAsync);
 
         // Start device detection in background
         _ = initializeAudioDeviceAsync();
     }
 
-    private async Task initializeAudioDeviceAsync()
+    public event EventHandler<string>? PlayerEvent;
+
+    public PlayerStatus Status => engine.Status;
+
+    public bool StillPlaying => engine.StillPlaying;
+
+    public string? PlaybackProblem => engine.Problem;
+
+    public IEnumerable<Song> SongQueue => engine.SongQueue;
+
+    public bool RepeatMode
     {
-        try
-        {
-            await audioDeviceDetector.DetectAndSelectDeviceAsync();
-            deviceDetectionComplete = true;
-            logger.LogInformation("Audio device initialization complete. Using card: {Card}, mixer: {Mixer}",
-                audioDeviceDetector.SelectedCard ?? "(default)",
-                audioDeviceDetector.SelectedMixerControl ?? "(default)");
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Failed to initialize audio device, will use system defaults");
-            deviceDetectionComplete = true;
-        }
+        get => engine.RepeatMode;
+        set => engine.RepeatMode = value;
     }
 
-    private async Task ensureDeviceDetectedAsync()
-    {
-        // Wait up to 5 seconds for device detection to complete
-        var timeout = timeProvider.GetUtcNow().AddSeconds(5);
-        while (!deviceDetectionComplete && timeProvider.GetUtcNow() < timeout)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(100), timeProvider, CancellationToken.None);
-        }
-    }
+    public bool SleepTimerActive => engine.SleepTimerActive;
 
-    private PlayerStatus status = new();
-    private Song? currentSong;
-    private bool isStream;
-    private string? streamName;
-    private readonly IcyMetadataReader icyReader;
-    public PlayerStatus Status => (status ?? new PlayerStatus()) with { CurrentSong = currentSong, IsStream = isStream, StreamName = streamName };
-
-    private bool startedPlaying;
-    private Song? stoppedSong;
+    public TimeSpan? SleepTimerRemaining => engine.SleepTimerRemaining;
 
     public void PlayStream(string streamUrl, string? name = null)
     {
         logger.LogInformation("Asked to play stream: {StreamUrl}", streamUrl);
-
-        // Only http/https, and the escaped form, so the URL can't smuggle extra VLC options.
-        var url = StreamUrl.Normalize(streamUrl)
-            ?? throw new ArgumentException("Stream URL must be an absolute http or https URL.", nameof(streamUrl));
-        logger.LogInformation("After converting to a Uri: {StreamUrl}", url);
-
-        stopPlaying();
-        currentSong = new Song { Name = name ?? url, Path = url };
-        isStream = true;
-        streamName = name ?? url;
-        status = new PlayerStatus { StillPlaying = true };
-        icyReader.Start(url);
-        playerProcess = new Process();
-        playerProcess.StartInfo.FileName = "cvlc";
-
-        // Use detected audio device for VLC via ALSA
-        if (audioDeviceDetector.SelectedCard != null)
-        {
-            playerProcess.StartInfo.ArgumentList.Add("--aout=alsa");
-            playerProcess.StartInfo.ArgumentList.Add($"--alsa-audio-device=hw:{audioDeviceDetector.SelectedCard}");
-        }
-
-        playerProcess.StartInfo.ArgumentList.Add(url);
-        playerProcess.StartInfo.UseShellExecute = false;
-        playerProcess.StartInfo.RedirectStandardOutput = true;
-        playerProcess.StartInfo.RedirectStandardError = true;
-        playerProcess.OutputDataReceived += new DataReceivedEventHandler((s, e) =>
-        {
-            logger.LogInformation("OutputDataReceived: {Data}", e.Data);
-        });
-        playerProcess.ErrorDataReceived += new DataReceivedEventHandler((s, e) =>
-        {
-            logger.LogInformation("ErrorDataReceived: {Data}", e.Data);
-        });
-        logger.LogInformation("Starting vlc {StreamUrl}", url);
-        playerProcess.EnableRaisingEvents = true;
-        playerProcess.Start();
-        playerProcess.Exited += playerProcess_Exited;
-
-        playerProcess.BeginOutputReadLine();
-        playerProcess.BeginErrorReadLine();
+        engine.PlayStream(streamUrl, name);
     }
 
-    public void PlaySong(Song song)
-    {
-        startedPlaying = true;
-        currentSong = song;
-        isStream = false;
-        streamName = null;
-        stopPlaying();
-        stoppedSong = null;
+    public void PlaySong(Song song) => engine.PlaySong(song);
 
-        playerProcess = new Process();
-        playerProcess.StartInfo.FileName = "play";
-        playerProcess.StartInfo.ArgumentList.Add(song.Path ?? string.Empty);
-        playerProcess.StartInfo.UseShellExecute = false;
-        playerProcess.StartInfo.RedirectStandardOutput = true;
-        playerProcess.StartInfo.RedirectStandardError = true;
+    public void EnqueueSong(Song song) => engine.EnqueueSong(song);
 
-        // Set the audio device for sox/play via AUDIODEV environment variable
-        if (audioDeviceDetector.SelectedCard != null)
-        {
-            playerProcess.StartInfo.EnvironmentVariables["AUDIODEV"] = $"hw:{audioDeviceDetector.SelectedCard}";
-            logger.LogInformation("Using audio device: hw:{Card}", audioDeviceDetector.SelectedCard);
-        }
+    public void ClearQueue() => engine.ClearQueue();
 
-        playerProcess.OutputDataReceived += new DataReceivedEventHandler((s, e) =>
-        {
-            if (e?.Data == null)
-            {
-                return;
-            }
+    public void ResumePlay() => engine.ResumePlay();
 
-            if (TryParsePlayerOutput(e.Data, out var status))
-            {
-                this.status = status;
-            }
-        });
-        playerProcess.ErrorDataReceived += new DataReceivedEventHandler((s, e) =>
-        {
-            if (e?.Data == null)
-            {
-                return;
-            }
+    public void SkipToNext() => engine.SkipToNext();
 
-            if (TryParsePlayerOutput(e.Data, out var status))
-            {
-                this.status = status;
-            }
-        });
+    public void Stop() => engine.Stop();
 
-        logger.LogInformation("Starting to play {SongPath}", song.Path);
-        playerProcess.EnableRaisingEvents = true;
-        playerProcess.Start();
-        PlayerEvent?.Invoke(this, "Playing " + song.Name);
-        playerProcess.Exited += playerProcess_Exited;
+    public void ShuffleQueue() => engine.ShuffleQueue();
 
-        playerProcess.BeginOutputReadLine();
-        playerProcess.BeginErrorReadLine();
-        startedPlaying = false;
-    }
-    private void stopPlaying()
-    {
-        if (playerProcess != null)
-        {
-            try
-            {
-                if (!playerProcess.HasExited)
-                {
-                    playerProcess.Exited -= playerProcess_Exited; // Stop listening to when the process ends
-                    playerProcess.Kill();
-                    playerProcess.WaitForExit(5000); // Wait up to 5 seconds for clean exit
-                }
+    public void UpdateQueue(IEnumerable<string> songs) => engine.UpdateQueue(songs, library.Songs);
 
-                playerProcess.Dispose();
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Error stopping player process");
-            }
-            finally
-            {
-                playerProcess = null;
-            }
-        }
+    public void SetSleepTimer(int minutes) => engine.SetSleepTimer(minutes);
 
-        icyReader.Stop();
-
-        // Fallback: kill any remaining processes that might be hanging around
-        try
-        {
-            foreach (var proc in Process.GetProcessesByName("play").Union(Process.GetProcessesByName("vlc")))
-            {
-                if (!proc.HasExited)
-                {
-                    proc.Kill();
-                    proc.WaitForExit(2000);
-                }
-
-                proc.Dispose();
-            }
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Error cleaning up audio processes");
-        }
-    }
-
-    public void Dispose()
-    {
-        Dispose(true);
-        GC.SuppressFinalize(this);
-    }
-
-    protected virtual void Dispose(bool disposing)
-    {
-        if (!disposed)
-        {
-            if (disposing)
-            {
-                logger.LogInformation("Disposing LinuxSoxMusicPlayer");
-                stopPlaying();
-                sleepTimerCts?.Dispose();
-                icyReader.Dispose();
-                volumeSetLock.Dispose();
-            }
-
-            disposed = true;
-        }
-    }
-
-    private void playerProcess_Exited(object? sender, EventArgs e)
-    {
-        logger.LogInformation("Finished playing a song.");
-        lastPlayedSong = currentSong;
-        currentSong = null;
-
-        if (songQueue.Any())
-        {
-            playNextSongInQueue();
-        }
-        else if (repeatMode && lastPlayedSong != null)
-        {
-            logger.LogInformation("Repeat mode on, replaying last song: {SongName}", lastPlayedSong.Name);
-            PlaySong(lastPlayedSong);
-        }
-        else
-        {
-            logger.LogInformation("Nothing in the queue, so Status is now empty.");
-            status = new PlayerStatus();
-            isStream = false;
-            streamName = null;
-        }
-    }
-
-    private void playNextSongInQueue()
-    {
-        logger.LogInformation("There are still {QueueCount} songs in the queue, so I'll play the next one:", songQueue.Count);
-        if (songQueue.TryDequeue(out var nextSong))
-        {
-            PlaySong(nextSong);
-        }
-    }
+    public void CancelSleepTimer() => engine.CancelSleepTimer();
 
     public static bool TryParsePlayerOutput(string output, out PlayerStatus playerStatus)
     {
@@ -324,71 +148,112 @@ public class LinuxSoxMusicPlayer : IMusicPlayer, IDisposable
         }
     }
 
-    public void EnqueueSong(Song song)
-    {
-        var story = new StringBuilder($"Queuing up {song.Path}\n");
-
-        if (StillPlaying)
-        {
-            story.AppendLine("StillPlaying is true, so I'll add to queue.");
-            songQueue.Enqueue(song);
-            story.AppendLine($"Added song# {song.SongId} to queue, now contains {songQueue.Count} songs.");
-        }
-        else
-        {
-            story.AppendLine("Nothing playing, so instead of queuing I'll just play it...");
-            PlaySong(song);
-        }
-
-        logger.LogInformation("Enqueued song: {Story}", story);
-    }
-
-    public void ClearQueue()
-    {
-        songQueue.Clear();
-    }
-
-    public void ResumePlay()
-    {
-        if (StillPlaying == false && stoppedSong != null)
-        {
-            PlaySong(stoppedSong);
-        }
-        else if (songQueue.Any())
-        {
-            playNextSongInQueue();
-        }
-    }
-
-    public void SkipToNext()
-    {
-        Stop();
-        playNextSongInQueue();
-    }
-
-    public void Stop()
-    {
-        stoppedSong = currentSong;
-        stopPlaying();
-        currentSong = null;
-        status = new PlayerStatus();
-        isStream = false;
-        streamName = null;
-    }
-
+    /// <summary>
+    /// The volume clients see. Reads come from a cache refreshed at most every <see cref="VolumeMaxAge"/>
+    /// (one amixer at a time), so status pollers don't each spawn a process.
+    /// </summary>
     public async Task<int> GetVolume()
     {
         // While a SetVolume is still in flight, report the level that was just
-        // requested instead of the soon-to-be-stale hardware reading. Clients
-        // poll status every couple seconds; reading amixer mid-set would hand
-        // them the old level and make their sliders snap back before jumping
-        // to the new value.
+        // requested instead of the soon-to-be-stale hardware reading.
         var requested = Volatile.Read(ref lastRequestedSliderLevel);
         if (requested >= 0 && Volatile.Read(ref appliedVolumeVersion) != Volatile.Read(ref volumeRequestVersion))
         {
             return requested;
         }
 
+        return await volumeCache.GetAsync() ?? DefaultVolume;
+    }
+
+    public void SetVolume(int level0to100)
+    {
+        var slider = Math.Clamp(level0to100, 0, 100);
+        Volatile.Write(ref lastRequestedSliderLevel, slider);
+        volumeCache.Set(slider);
+        var myVersion = Interlocked.Increment(ref volumeRequestVersion);
+        _ = setVolumeAsync(slider, myVersion);
+    }
+
+    public void Dispose()
+    {
+        Dispose(true);
+        GC.SuppressFinalize(this);
+    }
+
+    internal static int SliderToActual(int slider0to100)
+    {
+        var slider = Math.Max(0, Math.Min(100, slider0to100));
+        if (slider == 0)
+        {
+            return 0;
+        }
+
+        return (int)Math.Round(VolumeFloor + (100 - VolumeFloor) * ((slider - 1) / 99.0));
+    }
+
+    internal static int ActualToSlider(int actual0to100)
+    {
+        var actual = Math.Max(0, Math.Min(100, actual0to100));
+        if (actual == 0)
+        {
+            return 0;
+        }
+
+        if (actual < VolumeFloor)
+        {
+            return 1;
+        }
+
+        return (int)Math.Round(1 + (actual - VolumeFloor) * 99.0 / (100 - VolumeFloor));
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (!disposed)
+        {
+            if (disposing)
+            {
+                logger.LogInformation("Disposing LinuxSoxMusicPlayer");
+                engine.Dispose();
+                volumeSetLock.Dispose();
+            }
+
+            disposed = true;
+        }
+    }
+
+    private async Task initializeAudioDeviceAsync()
+    {
+        try
+        {
+            await audioDeviceDetector.DetectAndSelectDeviceAsync();
+            logger.LogInformation("Audio device initialization complete. Using card: {Card}, mixer: {Mixer}",
+                audioDeviceDetector.SelectedCard ?? "(default)",
+                audioDeviceDetector.SelectedMixerControl ?? "(default)");
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to initialize audio device, will use system defaults");
+        }
+        finally
+        {
+            deviceDetectionComplete = true;
+        }
+    }
+
+    private async Task ensureDeviceDetectedAsync()
+    {
+        // Wait up to 5 seconds for device detection to complete
+        var timeout = timeProvider.GetUtcNow().AddSeconds(5);
+        while (!deviceDetectionComplete && timeProvider.GetUtcNow() < timeout)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(100), timeProvider, CancellationToken.None);
+        }
+    }
+
+    // VolumeCache calls this at most once per VolumeMaxAge; null means "couldn't read, keep the last value".
+    private async Task<int?> readHardwareVolumeAsync()
+    {
         await ensureDeviceDetectedAsync();
 
         var card = audioDeviceDetector.SelectedCard ?? "0";
@@ -399,58 +264,48 @@ public class LinuxSoxMusicPlayer : IMusicPlayer, IDisposable
             var result = await CliWrap.Cli.Wrap("amixer")
                                  .WithArguments(["-c", card, "sget", mixer])
                                  .WithValidation(CliWrap.CommandResultValidation.None)
-                                  .ExecuteBufferedAsync(CancellationToken.None);
+                                 .ExecuteBufferedAsync(CancellationToken.None);
 
             if (result.ExitCode != 0)
             {
-                logger.LogWarning("amixer sget exited with code {Code} for card {Card} mixer {Mixer}: {Error}",
-                    result.ExitCode, card, mixer, result.StandardError);
-                await noteAmixerFailureAsync();
-                return lastSetSliderLevel ?? 50;
+                await noteAmixerFailureAsync("sget", card, mixer, $"exit code {result.ExitCode}: {result.StandardError.Trim()}", exception: null);
+                return null;
             }
 
             var actual = tryParseAmixerLevel(result.StandardOutput);
-            if (actual.HasValue)
+            if (!actual.HasValue)
             {
-                consecutiveAmixerFailures = 0;
+                return null;
+            }
 
-                lock (volumeCacheLock)
+            noteAmixerSuccess();
+            lock (volumeMappingLock)
+            {
+                // If the raw ALSA level still matches what we last wrote, hand back the
+                // exact slider value we set rather than re-deriving it - the 40-100 raw
+                // range can't represent all 101 slider positions, so re-deriving would
+                // sometimes land one step off and make the UI slider jitter on its own.
+                // If the raw level has moved (e.g. someone turned the physical knob),
+                // fall through and recompute so the real change is reflected.
+                if (lastSetActualLevel.HasValue && lastSetSliderLevel.HasValue && actual.Value == lastSetActualLevel.Value)
                 {
-                    // If the raw ALSA level still matches what we last wrote, hand back the
-                    // exact slider value we set rather than re-deriving it - the 40-100 raw
-                    // range can't represent all 101 slider positions, so re-deriving would
-                    // sometimes land one step off and make the UI slider jitter on its own.
-                    // If the raw level has moved (e.g. someone turned the physical knob),
-                    // fall through and recompute so the real change is reflected.
-                    if (lastSetActualLevel.HasValue && actual.Value == lastSetActualLevel.Value)
-                    {
-                        return lastSetSliderLevel!.Value;
-                    }
-
-                    var slider = ActualToSlider(actual.Value);
-                    lastSetActualLevel = actual.Value;
-                    lastSetSliderLevel = slider;
-                    return slider;
+                    return lastSetSliderLevel.Value;
                 }
+
+                var slider = ActualToSlider(actual.Value);
+                lastSetActualLevel = actual.Value;
+                lastSetSliderLevel = slider;
+                return slider;
             }
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Failed to get volume from card {Card} mixer {Mixer}", card, mixer);
-            await noteAmixerFailureAsync();
+            await noteAmixerFailureAsync("sget", card, mixer, ex.Message, ex);
+            return null;
         }
-
-        return lastSetSliderLevel ?? 50; // Default fallback
     }
 
-    public void SetVolume(int level0to100)
-    {
-        Volatile.Write(ref lastRequestedSliderLevel, Math.Max(0, Math.Min(100, level0to100)));
-        var myVersion = Interlocked.Increment(ref volumeRequestVersion);
-        _ = setVolumeAsync(level0to100, myVersion);
-    }
-
-    private async Task setVolumeAsync(int level0to100, int myVersion)
+    private async Task setVolumeAsync(int slider, int myVersion)
     {
         try
         {
@@ -469,7 +324,6 @@ public class LinuxSoxMusicPlayer : IMusicPlayer, IDisposable
 
                 var card = audioDeviceDetector.SelectedCard ?? "0";
                 var mixer = audioDeviceDetector.SelectedMixerControl ?? "PCM";
-                var slider = Math.Max(0, Math.Min(100, level0to100));
                 var actualLevel = SliderToActual(slider);
 
                 logger.LogInformation("Setting volume on card {Card} mixer {Mixer}: {Slider}% (slider) -> {Actual}% (amixer)",
@@ -484,7 +338,7 @@ public class LinuxSoxMusicPlayer : IMusicPlayer, IDisposable
 
                     if (result.ExitCode == 0)
                     {
-                        consecutiveAmixerFailures = 0;
+                        noteAmixerSuccess();
 
                         // amixer sset echoes the resulting mixer state. Cache the raw
                         // level the hardware actually accepted - USB DACs quantize to
@@ -492,23 +346,22 @@ public class LinuxSoxMusicPlayer : IMusicPlayer, IDisposable
                         // for, and caching the request would make the next GetVolume
                         // miss the cache and re-derive a one-off slider value.
                         var accepted = tryParseAmixerLevel(result.StandardOutput) ?? actualLevel;
-                        lock (volumeCacheLock)
+                        lock (volumeMappingLock)
                         {
                             lastSetActualLevel = accepted;
                             lastSetSliderLevel = slider;
                         }
+
+                        volumeCache.Set(slider);
                     }
                     else
                     {
-                        logger.LogWarning("amixer sset exited with code {Code} for card {Card} mixer {Mixer}: {Error}",
-                            result.ExitCode, card, mixer, result.StandardError);
-                        await noteAmixerFailureAsync();
+                        await noteAmixerFailureAsync("sset", card, mixer, $"exit code {result.ExitCode}: {result.StandardError.Trim()}", exception: null);
                     }
                 }
                 catch (Exception ex)
                 {
-                    logger.LogWarning(ex, "Failed to set volume on card {Card} mixer {Mixer}", card, mixer);
-                    await noteAmixerFailureAsync();
+                    await noteAmixerFailureAsync("sset", card, mixer, ex.Message, ex);
                 }
             }
             finally
@@ -557,181 +410,80 @@ public class LinuxSoxMusicPlayer : IMusicPlayer, IDisposable
             .FirstOrDefault();
     }
 
+    private void noteAmixerSuccess()
+    {
+        if (Interlocked.Exchange(ref consecutiveAmixerFailures, 0) > 0)
+        {
+            logger.LogInformation("amixer is working again on card {Card}", audioDeviceDetector.SelectedCard);
+        }
+    }
+
     // amixer failures usually mean the card we auto-detected at startup no longer
     // exists - most commonly because the USB speaker was unplugged/replugged (or
     // reset by its hub) and ALSA renumbered the cards. Re-running detection lets
-    // us recover without requiring a restart.
-    private async Task noteAmixerFailureAsync()
+    // us recover without requiring a restart. Only the first failure of a streak is
+    // a warning, and detection runs at most once per RedetectInterval, so an
+    // unplugged speaker doesn't flood the log or spawn aplay every few seconds.
+    private async Task noteAmixerFailureAsync(string command, string card, string mixer, string detail, Exception? exception)
     {
-        if (Interlocked.Increment(ref consecutiveAmixerFailures) < 3 || redetectInProgress)
+        var failures = Interlocked.Increment(ref consecutiveAmixerFailures);
+        if (failures == 1)
+        {
+            logger.LogWarning(exception, "amixer {Command} failed for card {Card} mixer {Mixer}: {Detail}", command, card, mixer, detail);
+        }
+        else
+        {
+            logger.LogDebug("amixer {Command} still failing for card {Card} mixer {Mixer} ({Failures} in a row): {Detail}", command, card, mixer, failures, detail);
+        }
+
+        if (failures < AmixerFailuresBeforeRedetect)
         {
             return;
         }
 
-        redetectInProgress = true;
+        var now = timeProvider.GetUtcNow().UtcTicks;
+        if (now - Interlocked.Read(ref lastRedetectUtcTicks) < RedetectInterval.Ticks)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref redetectInProgress, 1, 0) != 0)
+        {
+            return;
+        }
+
         try
         {
-            logger.LogWarning("Repeated amixer failures on card {Card}; re-running audio device detection",
-                audioDeviceDetector.SelectedCard);
+            Interlocked.Exchange(ref lastRedetectUtcTicks, now);
+            var previousCard = audioDeviceDetector.SelectedCard;
+            var previousMixer = audioDeviceDetector.SelectedMixerControl;
             await audioDeviceDetector.DetectAndSelectDeviceAsync();
-            consecutiveAmixerFailures = 0;
-            lock (volumeCacheLock)
+
+            // Keep the last known volume for the UI (no jump to 50); just stop trusting the raw-level
+            // mapping, which belonged to the old card.
+            lock (volumeMappingLock)
             {
                 lastSetActualLevel = null;
-                lastSetSliderLevel = null;
             }
 
-            logger.LogInformation("Re-detected audio device: card={Card} mixer={Mixer}",
-                audioDeviceDetector.SelectedCard, audioDeviceDetector.SelectedMixerControl);
+            if (previousCard != audioDeviceDetector.SelectedCard || previousMixer != audioDeviceDetector.SelectedMixerControl)
+            {
+                logger.LogInformation("Re-detected audio device after repeated amixer failures: card={Card} mixer={Mixer}",
+                    audioDeviceDetector.SelectedCard, audioDeviceDetector.SelectedMixerControl);
+            }
+            else
+            {
+                logger.LogDebug("Re-ran audio device detection; still card={Card} mixer={Mixer}",
+                    audioDeviceDetector.SelectedCard, audioDeviceDetector.SelectedMixerControl);
+            }
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to re-detect audio device after repeated amixer failures");
+            logger.LogWarning(ex, "Failed to re-detect audio device after repeated amixer failures");
         }
         finally
         {
-            redetectInProgress = false;
-        }
-    }
-
-    // The speaker is inaudible below ~40% on the ALSA mixer, so slider values
-    // 1-100 map onto the usable 40-100 ALSA range. Slider 0 is true silence
-    // (ALSA 0%) rather than the floor, so dragging to zero actually mutes
-    // instead of leaving the speaker playing at 40%. Raw levels between 1 and
-    // 39 - reachable only from outside the app, e.g. the physical volume knob -
-    // read back as slider 1 (quiet-but-audible, distinct from mute); the old
-    // behavior clamped that whole band to slider 0, so dragging a UI slider
-    // showing "0" would jump the hardware back up to the floor.
-    private const int VolumeFloor = 40;
-
-    internal static int SliderToActual(int slider0to100)
-    {
-        var slider = Math.Max(0, Math.Min(100, slider0to100));
-        if (slider == 0)
-        {
-            return 0;
-        }
-
-        return (int)Math.Round(VolumeFloor + (100 - VolumeFloor) * ((slider - 1) / 99.0));
-    }
-
-    internal static int ActualToSlider(int actual0to100)
-    {
-        var actual = Math.Max(0, Math.Min(100, actual0to100));
-        if (actual == 0)
-        {
-            return 0;
-        }
-
-        if (actual < VolumeFloor)
-        {
-            return 1;
-        }
-
-        return (int)Math.Round(1 + (actual - VolumeFloor) * 99.0 / (100 - VolumeFloor));
-    }
-
-    public void ShuffleQueue()
-    {
-        var oldQueue = songQueue.ToList();
-        songQueue.Clear();
-        foreach (var s in oldQueue.OrderBy(i => Guid.NewGuid()))
-        {
-            songQueue.Enqueue(s);
-        }
-    }
-
-    public void UpdateQueue(IEnumerable<string> songs)
-    {
-        songQueue.Clear();
-        foreach (var song in songs)
-        {
-            songQueue.Enqueue(library.Songs.Single(s => s.Path == song));
-        }
-    }
-
-    public bool StillPlaying
-    {
-        get
-        {
-            logger.LogDebug("StillPlaying: startedPlaying {StartedPlaying} || (playerProcess?.HasExited {HasExited} ?? true) == false) {(playerProcess?.HasExited ?? true) == false}",
-                startedPlaying,
-                playerProcess?.HasExited,
-                playerProcess?.HasExited ?? false);
-
-            return startedPlaying || (playerProcess?.HasExited ?? true) == false;
-        }
-    }
-
-    private readonly ConcurrentQueue<Song> songQueue = new();
-    private Song? lastPlayedSong;
-    private bool repeatMode;
-    private CancellationTokenSource? sleepTimerCts;
-    private DateTime? sleepTimerEndTime;
-
-    public event EventHandler<string>? PlayerEvent;
-
-    public IEnumerable<Song> SongQueue => songQueue.ToArray();
-
-    public bool RepeatMode
-    {
-        get => repeatMode;
-        set
-        {
-            repeatMode = value;
-            logger.LogInformation("Repeat mode set to {RepeatMode}", value);
-            PlayerEvent?.Invoke(this, value ? "Repeat mode: ON" : "Repeat mode: OFF");
-        }
-    }
-
-    public bool SleepTimerActive => sleepTimerCts != null && !sleepTimerCts.IsCancellationRequested;
-
-    public TimeSpan? SleepTimerRemaining => sleepTimerEndTime.HasValue
-        ? sleepTimerEndTime.Value - timeProvider.GetUtcNow().UtcDateTime
-        : null;
-
-    public void SetSleepTimer(int minutes)
-    {
-        CancelSleepTimer();
-        sleepTimerCts = new CancellationTokenSource();
-        sleepTimerEndTime = timeProvider.GetUtcNow().AddMinutes(minutes).UtcDateTime;
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                logger.LogInformation("Sleep timer set for {Minutes} minutes", minutes);
-                PlayerEvent?.Invoke(this, $"Sleep timer: {minutes} min");
-                await Task.Delay(TimeSpan.FromMinutes(minutes), timeProvider, sleepTimerCts.Token);
-
-                logger.LogInformation("Sleep timer expired, stopping playback");
-                Stop();
-                ClearQueue();
-                PlayerEvent?.Invoke(this, "Sleep timer: stopped");
-            }
-            catch (TaskCanceledException)
-            {
-                logger.LogInformation("Sleep timer cancelled");
-            }
-            finally
-            {
-                sleepTimerEndTime = null;
-                sleepTimerCts?.Dispose();
-                sleepTimerCts = null;
-            }
-        }, sleepTimerCts.Token);
-    }
-
-    public void CancelSleepTimer()
-    {
-        if (sleepTimerCts != null)
-        {
-            sleepTimerCts.Cancel();
-            sleepTimerCts.Dispose();
-            sleepTimerCts = null;
-            sleepTimerEndTime = null;
-            logger.LogInformation("Sleep timer cancelled");
-            PlayerEvent?.Invoke(this, "Sleep timer: cancelled");
+            Volatile.Write(ref redetectInProgress, 0);
         }
     }
 }
