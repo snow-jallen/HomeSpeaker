@@ -1745,6 +1745,12 @@ html.hs-mode-night .hs-backdrop {
   outline-offset: 2px !important;
 }
 
+/* Headings take focus after navigation (FocusOnNavigate) so screen readers announce the page; they aren't controls. */
+h1:focus-visible,
+h2:focus-visible {
+  outline: none !important;
+}
+
 /* Text fields show their ring however they were focused (a tap on the kiosk too). */
 input:not([type="range"], [type="checkbox"], [type="radio"], [type="button"], [type="submit"]):focus,
 textarea:focus,
@@ -1767,6 +1773,11 @@ body[data-kiosk="true"] .hs-menu,
 body[data-kiosk="true"] #components-reconnect-modal {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+}
+
+/* The menu sits over the page, not the backdrop, so without its blur it needs a nearly opaque tint. */
+body[data-kiosk="true"] .hs-menu {
+  background: rgba(24, 24, 28, 0.96);
 }
 
 /* A page that failed to render or threw in a click handler (MainLayout's ErrorBoundary). */
@@ -1915,6 +1926,60 @@ body[data-kiosk="true"] #components-reconnect-modal {
   .hs-mini-btn:hover {
     background: rgba(255, 255, 255, 0.22);
   }
+}
+
+/* Kiosk: the touchscreen is read from across the room. Glanceable labels at 18px or more, secondary text at
+   16px or more, all at full opacity. */
+body[data-kiosk="true"] .hs-card-label {
+  font-size: 16px;
+}
+
+body[data-kiosk="true"] .hs-card-label-text,
+body[data-kiosk="true"] .hs-tile-label,
+body[data-kiosk="true"] .hs-np-sub,
+body[data-kiosk="true"] .hs-np-next,
+body[data-kiosk="true"] .hs-np-times,
+body[data-kiosk="true"] .hs-np-playlist-name,
+body[data-kiosk="true"] .hs-glucose-meta,
+body[data-kiosk="true"] .hs-glucose-age,
+body[data-kiosk="true"] .hs-hour-label,
+body[data-kiosk="true"] .hs-room-name,
+body[data-kiosk="true"] .hs-room-age,
+body[data-kiosk="true"] .hs-trend-axis,
+body[data-kiosk="true"] .hs-mini-sub,
+body[data-kiosk="true"] .hs-home-tile-state {
+  opacity: 1;
+}
+
+body[data-kiosk="true"] .hs-np-sub,
+body[data-kiosk="true"] .hs-np-card--compact .hs-np-sub {
+  font-size: 18px;
+}
+
+body[data-kiosk="true"] .hs-np-next,
+body[data-kiosk="true"] .hs-np-times,
+body[data-kiosk="true"] .hs-np-playlist-name,
+body[data-kiosk="true"] .hs-glucose-meta,
+body[data-kiosk="true"] .hs-glucose-age,
+body[data-kiosk="true"] .hs-climate-advice,
+body[data-kiosk="true"] .hs-climate-outlook,
+body[data-kiosk="true"] .hs-tile-label,
+body[data-kiosk="true"] .hs-mini-sub {
+  font-size: 16px;
+}
+
+body[data-kiosk="true"] .hs-hour-label,
+body[data-kiosk="true"] .hs-room-name {
+  font-size: 15px;
+}
+
+body[data-kiosk="true"] .hs-room-age,
+body[data-kiosk="true"] .hs-trend-axis {
+  font-size: 14px;
+}
+
+body[data-kiosk="true"] .hs-mini-title {
+  font-size: 18px;
 }
 
 /* ---------- Page primitives ---------- */

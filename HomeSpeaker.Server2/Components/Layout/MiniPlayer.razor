@@ -1,6 +1,6 @@
 @inject DashboardState Dashboard
 @inject HomeSpeakerService Speaker
-@inject ILogger<MiniPlayer> Logger
+@inject HomeSpeaker.Server2.Services.Ui.ToastState Toasts
 @implements IDisposable
 @* The shell's now-playing strip on pages without their own player (everything but Home and Queue). After a stop
    it stays as "Stopped" with a Play button, until resumed or closed, so it works like play/pause. *@
@@ -19,7 +19,7 @@
             }
             <span class="hs-mini-text">
                 <span class="hs-mini-title">@np.Title</span>
-                <span class="hs-mini-sub">@(message ?? (playing is null ? "Stopped" : np.Subtitle))</span>
+                <span class="hs-mini-sub">@(playing is null ? "Stopped" : np.Subtitle)</span>
             </span>
         </a>
         @if (playing is not null)
@@ -45,7 +45,6 @@
 
 @code {
     private bool busy;
-    private string? message;
     private NowPlayingInfo? lastPlaying;
 
     private NowPlayingInfo? playing => NowPlayingInfo.From(Dashboard.Status);
@@ -67,41 +66,34 @@
         if (playing is { } now)
         {
             lastPlaying = now;
-            message = null;
         }
     }
 
-    private Task StopAsync() => runAsync(() => Speaker.StopPlayingAsync(), "stop");
+    private Task StopAsync() => runAsync(() => Speaker.StopPlayingAsync(), "Couldn't stop");
 
-    private Task NextAsync() => runAsync(() => Speaker.SkipToNextAsync(), "skip");
+    private Task NextAsync() => runAsync(() => Speaker.SkipToNextAsync(), "Couldn't skip");
 
     private Task ResumeAsync() => runAsync(async () =>
     {
         if (!await Speaker.ResumePlayAsync())
         {
-            message = "Nothing to resume";
+            lastPlaying = null;
+            Toasts.Show("Nothing to resume");
         }
-    }, "resume");
+    }, "Couldn't resume");
 
-    private void Dismiss()
-    {
-        lastPlaying = null;
-        message = null;
-    }
+    private void Dismiss() => lastPlaying = null;
 
-    private async Task runAsync(Func<Task> action, string what)
+    private async Task runAsync(Func<Task> action, string failure)
     {
         busy = true;
-        message = null;
         try
         {
-            await action();
-            await Dashboard.RefreshStatusAsync();
-        }
-        catch (Exception ex)
-        {
-            Logger.LogWarning(ex, "Mini player {What} failed", what);
-            message = "Couldn't " + what;
+            await Toasts.RunAsync(async () =>
+            {
+                await action();
+                await Dashboard.RefreshStatusAsync();
+            }, failure: failure);
         }
         finally
         {
