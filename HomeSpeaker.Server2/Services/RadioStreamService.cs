@@ -6,7 +6,7 @@ namespace HomeSpeaker.Server2.Services;
 
 public class RadioStreamService
 {
-    private readonly MusicContext dbContext;
+    private readonly IDbContextFactory<MusicContext> dbFactory;
     private readonly ILogger<RadioStreamService> logger;
     private readonly IMemoryCache cache;
     private readonly HttpClient httpClient;
@@ -28,14 +28,15 @@ public class RadioStreamService
     };
 
     public RadioStreamService(
-        MusicContext dbContext,
+        IDbContextFactory<MusicContext> dbFactory,
         ILogger<RadioStreamService> logger,
         IConfiguration configuration,
         IMemoryCache cache,
         HttpClient httpClient,
         TimeProvider timeProvider)
     {
-        this.dbContext = dbContext;
+        // A context per call: this service is held by Blazor components for as long as their circuit lives.
+        this.dbFactory = dbFactory;
         this.logger = logger;
         this.cache = cache;
         this.httpClient = httpClient;
@@ -56,6 +57,7 @@ public class RadioStreamService
         {
             entry.AbsoluteExpirationRelativeToNow = cacheDuration;
             logger.LogDebug("Cache miss - loading radio streams from database");
+            await using var dbContext = await dbFactory.CreateDbContextAsync();
 
             var streams = await dbContext.RadioStreams
                 .AsNoTracking()  // Performance: Read-only query
@@ -116,7 +118,8 @@ public class RadioStreamService
 
     public async Task<RadioStream?> GetStreamByIdAsync(int id)
     {
-        return await dbContext.RadioStreams.FindAsync(id);
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
+        return await dbContext.RadioStreams.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id);
     }
 
     public async Task<RadioStream> CreateStreamAsync(string name, string url, string? faviconUrl = null, string? faviconFileName = null)
@@ -139,8 +142,11 @@ public class RadioStreamService
             stream.FaviconFileName = await downloadFaviconAsync(name, faviconUrl);
         }
 
-        await dbContext.RadioStreams.AddAsync(stream);
-        await dbContext.SaveChangesAsync();
+        await using (var dbContext = await dbFactory.CreateDbContextAsync())
+        {
+            await dbContext.RadioStreams.AddAsync(stream);
+            await dbContext.SaveChangesAsync();
+        }
 
         // Invalidate cache
         cache.Remove(CACHE_KEY);
@@ -150,6 +156,7 @@ public class RadioStreamService
 
     public async Task UpdateStreamAsync(int id, string name, string url, string? faviconUrl = null, string? faviconFileName = null)
     {
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         var stream = await dbContext.RadioStreams.FindAsync(id);
         if (stream == null)
         {
@@ -235,6 +242,7 @@ public class RadioStreamService
 
     public async Task DeleteStreamAsync(int id)
     {
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         var stream = await dbContext.RadioStreams.FindAsync(id);
         if (stream == null)
         {
@@ -256,15 +264,19 @@ public class RadioStreamService
 
     public async Task IncrementPlayCountAsync(int streamId)
     {
-        var stream = await dbContext.RadioStreams.FindAsync(streamId);
-        if (stream == null)
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
+        DateTime? now = timeProvider.GetUtcNow().UtcDateTime;
+
+        // One UPDATE, so two devices starting the same station at once both count.
+        var updated = await dbContext.RadioStreams
+            .Where(s => s.Id == streamId)
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(s => s.PlayCount, s => s.PlayCount + 1)
+                .SetProperty(s => s.LastPlayedAt, now));
+        if (updated == 0)
         {
             return;
         }
-
-        stream.PlayCount++;
-        stream.LastPlayedAt = timeProvider.GetUtcNow().UtcDateTime;
-        await dbContext.SaveChangesAsync();
 
         // Invalidate cache
         cache.Remove(CACHE_KEY);
@@ -346,6 +358,7 @@ public class RadioStreamService
     // The REST API can point several streams at one file, so a stream only owns its file once no other stream uses it.
     private async Task deleteFaviconIfUnusedAsync(string fileName, int streamId)
     {
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         var sharedWithAnotherStream = await dbContext.RadioStreams
             .AnyAsync(s => s.Id != streamId && s.FaviconFileName == fileName);
         if (sharedWithAnotherStream)
@@ -398,6 +411,7 @@ public class RadioStreamService
 
     private async Task<int> getNextDisplayOrderAsync()
     {
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         var maxOrder = await dbContext.RadioStreams.MaxAsync(s => (int?)s.DisplayOrder);
         return (maxOrder ?? 0) + 1;
     }

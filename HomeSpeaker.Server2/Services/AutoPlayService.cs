@@ -8,7 +8,7 @@ public sealed class AutoPlayService
 {
     private const string DefaultPlaylistName = "hymns for home and church";
 
-    private readonly MusicContext dbContext;
+    private readonly IDbContextFactory<MusicContext> dbFactory;
     private readonly IMusicPlayer musicPlayer;
     private readonly PlaylistService playlistService;
     private readonly RadioStreamService radioStreamService;
@@ -16,14 +16,14 @@ public sealed class AutoPlayService
     private readonly ILogger<AutoPlayService> logger;
 
     public AutoPlayService(
-        MusicContext dbContext,
+        IDbContextFactory<MusicContext> dbFactory,
         IMusicPlayer musicPlayer,
         PlaylistService playlistService,
         RadioStreamService radioStreamService,
         PlayerStateService playerStateService,
         ILogger<AutoPlayService> logger)
     {
-        this.dbContext = dbContext;
+        this.dbFactory = dbFactory;
         this.musicPlayer = musicPlayer;
         this.playlistService = playlistService;
         this.radioStreamService = radioStreamService;
@@ -33,15 +33,17 @@ public sealed class AutoPlayService
 
     public async Task<AutoPlaySettingsViewModel> GetSettingsAsync(CancellationToken cancellationToken = default)
     {
-        var settings = await getOrCreateSettingsAsync(cancellationToken);
-        return await mapSettingsAsync(settings, cancellationToken);
+        await using var dbContext = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var settings = await getOrCreateSettingsAsync(dbContext, cancellationToken);
+        return await mapSettingsAsync(dbContext, settings, cancellationToken);
     }
 
     public async Task SaveSettingsAsync(AutoPlaySettingsViewModel request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var settings = await getOrCreateSettingsAsync(cancellationToken);
+        await using var dbContext = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var settings = await getOrCreateSettingsAsync(dbContext, cancellationToken);
         var sources = request.Sources
             .Where(isValidSource)
             .DistinctBy(getSourceKey)
@@ -70,18 +72,24 @@ public sealed class AutoPlayService
 
     public async Task<bool> TryStartConfiguredAutoplayAsync(CancellationToken cancellationToken = default)
     {
-        var settings = await getOrCreateSettingsAsync(cancellationToken);
-        var sources = settings.Sources
-            .OrderBy(source => source.SortOrder)
-            .ToList();
-
-        if (sources.Count == 0)
+        AutoPlaySettingsEntity settings;
+        List<AutoPlaySourceViewModel> candidates;
+        await using (var dbContext = await dbFactory.CreateDbContextAsync(cancellationToken))
         {
-            logger.LogInformation("Autoplay skipped because no sources are configured.");
-            return false;
+            settings = await getOrCreateSettingsAsync(dbContext, cancellationToken);
+            var sources = settings.Sources
+                .OrderBy(source => source.SortOrder)
+                .ToList();
+
+            if (sources.Count == 0)
+            {
+                logger.LogInformation("Autoplay skipped because no sources are configured.");
+                return false;
+            }
+
+            candidates = await getCandidatesAsync(dbContext, sources, cancellationToken);
         }
 
-        var candidates = await getCandidatesAsync(sources, cancellationToken);
         if (candidates.Count == 0)
         {
             logger.LogInformation("Autoplay skipped because no valid configured sources are available.");
@@ -131,7 +139,7 @@ public sealed class AutoPlayService
         return false;
     }
 
-    private async Task<AutoPlaySettingsEntity> getOrCreateSettingsAsync(CancellationToken cancellationToken)
+    private static async Task<AutoPlaySettingsEntity> getOrCreateSettingsAsync(MusicContext dbContext, CancellationToken cancellationToken)
     {
         var settings = await dbContext.AutoPlaySettings
             .Include(item => item.Sources)
@@ -162,7 +170,7 @@ public sealed class AutoPlayService
         return settings;
     }
 
-    private async Task<AutoPlaySettingsViewModel> mapSettingsAsync(AutoPlaySettingsEntity settings, CancellationToken cancellationToken)
+    private static async Task<AutoPlaySettingsViewModel> mapSettingsAsync(MusicContext dbContext, AutoPlaySettingsEntity settings, CancellationToken cancellationToken)
     {
         var streamIds = settings.Sources
             .Where(source => source.SourceType == AutoPlaySourceType.RadioStream && source.RadioStreamId.HasValue)
@@ -171,6 +179,7 @@ public sealed class AutoPlayService
             .ToList();
 
         var streamNames = await dbContext.RadioStreams
+            .AsNoTracking()
             .Where(stream => streamIds.Contains(stream.Id))
             .ToDictionaryAsync(stream => stream.Id, stream => stream.Name, cancellationToken);
 
@@ -192,7 +201,8 @@ public sealed class AutoPlayService
         };
     }
 
-    private async Task<List<AutoPlaySourceViewModel>> getCandidatesAsync(
+    private static async Task<List<AutoPlaySourceViewModel>> getCandidatesAsync(
+        MusicContext dbContext,
         List<AutoPlaySourceEntity> configuredSources,
         CancellationToken cancellationToken)
     {

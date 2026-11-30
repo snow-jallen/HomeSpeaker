@@ -61,7 +61,7 @@ public sealed class LocalAnchorStoreFeedTests : IAsyncDisposable
             time,
             NullLogger<HttpAnchorFeed>.Instance);
         server.Respond(HttpStatusCode.OK, payload);
-        return new LocalAnchorStore(db, time, notifier, feed, signal);
+        return new LocalAnchorStore(new TestDbContextFactory(connection), time, notifier, feed, signal);
     }
 
     private static async Task<string> dadAsync(LocalAnchorStore store, string? link = "u1")

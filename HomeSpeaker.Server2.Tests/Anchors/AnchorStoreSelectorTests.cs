@@ -29,7 +29,7 @@ public sealed class AnchorStoreSelectorTests
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<AnchorChangeNotifier>();
         services.AddSingleton<RemoteAnchorCache>();
-        services.AddDbContext<MusicContext>(o => o.UseSqlite(connection));
+        services.AddDbContextFactory<MusicContext>(o => o.UseSqlite(connection));
         services.AddScoped<LocalAnchorStore>();
         services.AddScoped<RemoteAnchorStore>();
         services.AddScoped<IAnchorStore, AnchorStoreSelector>();

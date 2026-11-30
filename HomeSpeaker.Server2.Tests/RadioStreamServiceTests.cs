@@ -343,7 +343,7 @@ public sealed class RadioStreamServiceTests : IAsyncDisposable
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { [ConfigKeys.MediaFolder] = mediaFolder })
             .Build();
-        return new RadioStreamService(dbContext, NullLogger<RadioStreamService>.Instance, configuration, cache, httpClient, TimeProvider.System);
+        return new RadioStreamService(new TestDbContextFactory(connection), NullLogger<RadioStreamService>.Instance, configuration, cache, httpClient, TimeProvider.System);
     }
 
     private void writeFavicon(string fileName)

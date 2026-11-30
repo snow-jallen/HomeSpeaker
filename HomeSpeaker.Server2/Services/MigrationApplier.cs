@@ -21,6 +21,10 @@ public class MigrationApplier : IHostedService
         try
         {
             var context = scope.ServiceProvider.GetRequiredService<MusicContext>();
+
+            // Households update nightly, so a bad migration would reach every database with no way back: copy it first.
+            await MigrationBackup.BackupIfNeededAsync(context, logger, cancellationToken);
+
             logger.LogInformation("Applying migrations...");
             await context.Database.MigrateAsync(cancellationToken);
             logger.LogInformation("Migrations applied successfully!");

@@ -6,15 +6,16 @@ namespace HomeSpeaker.Server2.Services;
 
 public class PlaylistService
 {
-    private readonly MusicContext dbContext;
+    private readonly IDbContextFactory<MusicContext> dbFactory;
     private readonly Mp3Library mp3Library;
     private readonly ILogger<PlaylistService> logger;
     private readonly IMusicPlayer player;
     private readonly PlayingPlaylistTracker playingPlaylist;
 
-    public PlaylistService(MusicContext dbContext, Mp3Library mp3Library, ILogger<PlaylistService> logger, IMusicPlayer player, PlayingPlaylistTracker playingPlaylist)
+    // A context per call: this service lives as long as a Blazor circuit, which on a kiosk is days.
+    public PlaylistService(IDbContextFactory<MusicContext> dbFactory, Mp3Library mp3Library, ILogger<PlaylistService> logger, IMusicPlayer player, PlayingPlaylistTracker playingPlaylist)
     {
-        this.dbContext = dbContext;
+        this.dbFactory = dbFactory;
         this.mp3Library = mp3Library;
         this.logger = logger;
         this.player = player;
@@ -37,6 +38,7 @@ public class PlaylistService
         }
 
         await RemoveSongFromPlaylistAsync(playlistName, path);
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         await dbContext.PlaylistSuggestions
             .Where(s => s.PlaylistName == playlistName && s.SongPath == path && s.Status == SuggestionStatus.Approved)
             .ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, SuggestionStatus.Rejected));
@@ -44,15 +46,15 @@ public class PlaylistService
         player.SkipToNext();
         return true;
     }
-    private Shared.Song? findSong(PlaylistItem item) => mp3Library.Songs.Where(s => s.Path == item.SongPath).FirstOrDefault();
 
     public async Task<IEnumerable<Shared.Playlist>> GetPlaylistsAsync()
     {
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         var dbPlaylists = await dbContext.Playlists.Include(p => p.Songs).AsNoTracking().ToListAsync();
         logger.LogInformation("Found {Count} playlists in database.", dbPlaylists.Count);
 
         // Performance: Build dictionary once instead of O(n) lookup for each song
-        var songsByPath = mp3Library.Songs.Where(s => s.Path != null).ToDictionary(s => s.Path!, s => s);
+        var songsByPath = songsByPathLookup();
 
         return dbPlaylists.Select(p => new Shared.Playlist(
             p.Name,
@@ -63,9 +65,19 @@ public class PlaylistService
         ));
     }
 
-    public async Task AppendSongToPlaylistAsync(string playlistName, string songPath)
+    public Task AppendSongToPlaylistAsync(string playlistName, string songPath) =>
+        AppendSongsToPlaylistAsync(playlistName, [songPath]);
+
+    /// <summary>Adds the songs, in order, to the end of the playlist (made if it doesn't exist) in one save.</summary>
+    public async Task AppendSongsToPlaylistAsync(string playlistName, IReadOnlyCollection<string> songPaths)
     {
-        logger.LogInformation("Adding {SongPath} to {Playlist} playlist", songPath, playlistName);
+        if (songPaths.Count == 0)
+        {
+            return;
+        }
+
+        logger.LogInformation("Adding {Count} song(s) to {Playlist} playlist, starting with {SongPath}", songPaths.Count, playlistName, songPaths.First());
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
 
         var playlist = await dbContext.Playlists.FirstOrDefaultAsync(p => p.Name == playlistName);
         if (playlist == null)
@@ -83,18 +95,22 @@ public class PlaylistService
             .Where(i => i.PlaylistId == playlist.Id)
             .Select(i => (int?)i.Order)
             .MaxAsync() is int last ? last + 1 : 0;
-        var playlistItem = new PlaylistItem
+        foreach (var songPath in songPaths)
         {
-            PlaylistId = playlist.Id,
-            SongPath = songPath,
-            Order = nextOrder
-        };
-        await dbContext.PlaylistItems.AddAsync(playlistItem);
+            dbContext.PlaylistItems.Add(new PlaylistItem
+            {
+                PlaylistId = playlist.Id,
+                SongPath = songPath,
+                Order = nextOrder++
+            });
+        }
+
         await dbContext.SaveChangesAsync();
     }
 
     public async Task RemoveSongFromPlaylistAsync(string playlistName, string songPath)
     {
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         var playlist = await dbContext.Playlists.FirstOrDefaultAsync(p => p.Name == playlistName);
         if (playlist == null)
         {
@@ -116,7 +132,12 @@ public class PlaylistService
 
     public async Task PlayPlaylistAsync(string playlistName, bool shuffleOverride = false)
     {
-        var playlist = await dbContext.Playlists.Include(p => p.Songs).AsNoTracking().FirstOrDefaultAsync(p => p.Name == playlistName);
+        Playlist? playlist;
+        await using (var dbContext = await dbFactory.CreateDbContextAsync())
+        {
+            playlist = await dbContext.Playlists.Include(p => p.Songs).AsNoTracking().FirstOrDefaultAsync(p => p.Name == playlistName);
+        }
+
         if (playlist == null)
         {
             logger.LogWarning("Asked to play playlist {PlaylistName} but it doesn't exist.", playlistName);
@@ -125,24 +146,22 @@ public class PlaylistService
 
         logger.LogInformation("Beginning to play playlist {PlaylistName}", playlistName);
         // Performance: Build dictionary once instead of O(n) lookup for each song
-        var songsByPath = mp3Library.Songs.Where(s => s.Path != null).ToDictionary(s => s.Path!, s => s);
+        var songsByPath = songsByPathLookup();
 
-        IEnumerable<PlaylistItem> songsToPlay = playlist.Songs.OrderBy(s => s.Order);
+        var pathsToPlay = playlist.Songs.OrderBy(s => s.Order).Select(s => s.SongPath);
         if (shuffleOverride)
         {
-            songsToPlay = shufflePlaylistItems(playlist.Songs);
+            pathsToPlay = shuffleWithArtistDistribution(playlist.Songs.Select(s => s.SongPath).ToList(), path => artistOf(songsByPath, path));
         }
         else if (playlist.AlwaysShuffle)
         {
             logger.LogInformation("Playlist {PlaylistName} has AlwaysShuffle enabled, shuffling before playing", playlistName);
-            await ShufflePlaylistAsync(playlistName);
-            // Reload playlist to get shuffled order
-            playlist = await dbContext.Playlists.Include(p => p.Songs).FirstOrDefaultAsync(p => p.Name == playlistName);
-            songsToPlay = playlist!.Songs.OrderBy(s => s.Order);
+            // Saves the new order and returns it, so there is nothing to reload.
+            pathsToPlay = await ShufflePlaylistAsync(playlistName);
         }
 
-        var songs = songsToPlay
-            .Select(item => songsByPath.GetValueOrDefault(item.SongPath))
+        var songs = pathsToPlay
+            .Select(path => songsByPath.GetValueOrDefault(path))
             .OfType<Shared.Song>()
             .ToList();
         if (songs.Count == 0)
@@ -165,6 +184,7 @@ public class PlaylistService
 
     public async Task RenamePlaylistAsync(string oldName, string newName)
     {
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         if (string.IsNullOrWhiteSpace(newName))
         {
             logger.LogWarning("Attempted to rename playlist {OldName} to an empty name.", oldName);
@@ -193,6 +213,7 @@ public class PlaylistService
 
     public async Task DeletePlaylistAsync(string playlistName)
     {
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         var playlist = await dbContext.Playlists.Include(p => p.Songs).FirstOrDefaultAsync(p => p.Name == playlistName);
         if (playlist == null)
         {
@@ -213,6 +234,7 @@ public class PlaylistService
 
     public async Task ReorderPlaylistSongsAsync(string playlistName, IEnumerable<string> songPathsInNewOrder)
     {
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         var playlist = await dbContext.Playlists.Include(p => p.Songs).FirstOrDefaultAsync(p => p.Name == playlistName);
         if (playlist == null)
         {
@@ -241,6 +263,7 @@ public class PlaylistService
 
     public async Task SetPlaylistAlwaysShuffleAsync(string playlistName, bool alwaysShuffle)
     {
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         var playlist = await dbContext.Playlists.FirstOrDefaultAsync(p => p.Name == playlistName);
         if (playlist == null)
         {
@@ -255,6 +278,7 @@ public class PlaylistService
 
     public async Task<IEnumerable<string>> ShufflePlaylistAsync(string playlistName)
     {
+        await using var dbContext = await dbFactory.CreateDbContextAsync();
         var playlist = await dbContext.Playlists.Include(p => p.Songs).FirstOrDefaultAsync(p => p.Name == playlistName);
         if (playlist == null)
         {
@@ -268,42 +292,33 @@ public class PlaylistService
             return playlist.Songs.Select(s => s.SongPath).ToList();
         }
 
-        // Get songs with their artist information for smart shuffling
-        var songsWithArtists = playlist.Songs.Select(item =>
-        {
-            var song = mp3Library.Songs.FirstOrDefault(s => s.Path == item.SongPath);
-            return new { Item = item, Artist = song?.Artist ?? "Unknown" };
-        }).ToList();
-
-        // Implement artist-aware shuffling
-        var shuffledSongs = shuffleWithArtistDistribution(songsWithArtists);
+        // Artist-aware shuffling, looking each song's artist up once instead of scanning the library per song.
+        var songsByPath = songsByPathLookup();
+        var shuffledSongs = shuffleWithArtistDistribution(playlist.Songs.ToList(), item => artistOf(songsByPath, item.SongPath));
 
         // Update the order in the database
         for (var i = 0; i < shuffledSongs.Count; i++)
         {
-            shuffledSongs[i].Item.Order = i;
+            shuffledSongs[i].Order = i;
         }
 
         await dbContext.SaveChangesAsync();
         logger.LogInformation("Successfully shuffled {Count} songs in playlist {PlaylistName}", shuffledSongs.Count, playlistName);
 
-        return shuffledSongs.Select(s => s.Item.SongPath).ToList();
+        return shuffledSongs.Select(s => s.SongPath).ToList();
     }
 
-    private IReadOnlyList<PlaylistItem> shufflePlaylistItems(IEnumerable<PlaylistItem> playlistItems)
-    {
-        var songsWithArtists = playlistItems.Select(item =>
-        {
-            var song = mp3Library.Songs.FirstOrDefault(s => s.Path == item.SongPath);
-            return new { Item = item, Artist = song?.Artist ?? "Unknown" };
-        }).ToList();
+    // Reads Mp3Library.Songs once; a duplicate path (shouldn't happen) keeps the first song rather than throwing.
+    private Dictionary<string, Shared.Song> songsByPathLookup() =>
+        mp3Library.Songs
+            .Where(s => s.Path != null)
+            .GroupBy(s => s.Path!, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-        return shuffleWithArtistDistribution(songsWithArtists)
-            .Select(song => song.Item)
-            .ToList();
-    }
+    private static string artistOf(IReadOnlyDictionary<string, Shared.Song> songsByPath, string path) =>
+        songsByPath.GetValueOrDefault(path)?.Artist ?? "Unknown";
 
-    private List<T> shuffleWithArtistDistribution<T>(List<T> items) where T : class
+    private static List<T> shuffleWithArtistDistribution<T>(List<T> items, Func<T, string> artistOf)
     {
         if (items.Count <= 1)
         {
@@ -314,13 +329,6 @@ public class PlaylistService
         var result = new List<T>();
         var remaining = new List<T>(items);
 
-        // Helper function to get artist for an item
-        static string GetArtist(T item)
-        {
-            var artistProp = item.GetType().GetProperty("Artist");
-            return artistProp?.GetValue(item)?.ToString() ?? "Unknown";
-        }
-
         // Start with a random song
         var firstSong = remaining[random.Next(remaining.Count)];
         result.Add(firstSong);
@@ -328,10 +336,10 @@ public class PlaylistService
 
         while (remaining.Count > 0)
         {
-            var lastArtist = GetArtist(result.Last());
+            var lastArtist = artistOf(result[^1]);
 
             // Try to find a song from a different artist
-            var differentArtistSongs = remaining.Where(s => GetArtist(s) != lastArtist).ToList();
+            var differentArtistSongs = remaining.Where(s => !string.Equals(artistOf(s), lastArtist, StringComparison.Ordinal)).ToList();
 
             T nextSong;
             if (differentArtistSongs.Any())
