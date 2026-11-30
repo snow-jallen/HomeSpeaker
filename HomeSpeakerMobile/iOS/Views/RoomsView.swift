@@ -213,7 +213,11 @@ struct RoomsView: View {
     }
 
     private func skip(_ connection: ServerConnection) async {
-        try? await APIClient.client(for: connection).skipToNext()
+        do {
+            try await APIClient.client(for: connection).skipToNext()
+        } catch {
+            message = "\(connection.name): \(error.localizedDescription)"
+        }
         await SpeakerSurfaces.refresh(after: connection)
         await refreshAll()
     }

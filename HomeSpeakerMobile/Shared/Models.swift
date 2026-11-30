@@ -8,7 +8,7 @@ struct ServerConnection: Codable, Identifiable, Equatable, Hashable {
     var host: String
     var port: Int
     /// Optional second address used when the home address can't be reached,
-    /// e.g. "kitchen.boston-cloud.ts.net" over Tailscale. Defaults to https.
+    /// e.g. "speaker.your-tailnet.ts.net" over Tailscale. Defaults to https.
     var remoteURL: String?
 
     init(id: UUID = UUID(), name: String, host: String, port: Int = 80, remoteURL: String? = nil) {
@@ -66,11 +66,17 @@ struct Playlist: Codable, Identifiable, Hashable {
     let name: String
     var alwaysShuffle: Bool
     var songs: [Song]
+    /// Set for playlists the server builds itself ("Most Loved", "Rediscover"),
+    /// whose songs it replaces every few hours. Older servers omit it.
+    var autoKind: String?
 
     var id: String { name }
 
+    /// An automatic playlist can't be renamed, deleted or edited by hand.
+    var isAutomatic: Bool { autoKind?.isEmpty == false }
+
     enum CodingKeys: String, CodingKey {
-        case name, alwaysShuffle, songs
+        case name, alwaysShuffle, songs, autoKind
     }
 }
 

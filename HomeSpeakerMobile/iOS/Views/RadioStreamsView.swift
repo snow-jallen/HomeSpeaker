@@ -7,12 +7,23 @@ struct RadioStreamsView: View {
     @State private var showAdd = false
     @State private var editingStream: RadioStream?
     @State private var actionMessage: String?
+    @State private var loadError: String?
+    @State private var deletingStream: RadioStream?
 
     var body: some View {
         Group {
             if isLoading && streams.isEmpty {
                 ProgressView("Loading streams…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let loadError, streams.isEmpty {
+                ContentUnavailableView {
+                    Label("Couldn't Load Radio", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(loadError)
+                } actions: {
+                    Button("Retry") { Task { await load() } }
+                        .buttonStyle(.borderedProminent)
+                }
             } else if streams.isEmpty {
                 ContentUnavailableView {
                     Label("No Radio Streams", systemImage: "radio")
@@ -49,6 +60,20 @@ struct RadioStreamsView: View {
         .sheet(item: $editingStream) { stream in
             AddEditStreamView(existing: stream) { await load() }
         }
+        .confirmationDialog(
+            "Delete Stream?",
+            isPresented: Binding(
+                get: { deletingStream != nil },
+                set: { if !$0 { deletingStream = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: deletingStream
+        ) { stream in
+            Button("Delete \u{201C}\(stream.name)\u{201D}", role: .destructive) {
+                Task { await delete(stream: stream) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     private var streamList: some View {
@@ -74,11 +99,14 @@ struct RadioStreamsView: View {
                     .buttonStyle(.borderless)
                 }
                 .swipeActions(edge: .trailing) {
-                    Button(role: .destructive) {
-                        Task { await delete(stream: stream) }
+                    // No destructive role: that would animate the row away
+                    // before the delete is confirmed.
+                    Button {
+                        deletingStream = stream
                     } label: {
                         Label("Delete", systemImage: "trash")
                     }
+                    .tint(.red)
                     Button {
                         editingStream = stream
                     } label: {
@@ -112,26 +140,44 @@ struct RadioStreamsView: View {
         guard let api = store.api else { return }
         isLoading = true
         defer { isLoading = false }
-        streams = (try? await api.getRadioStreams()) ?? []
+        do {
+            streams = try await api.getRadioStreams()
+            loadError = nil
+        } catch {
+            loadError = error.localizedDescription
+            if !streams.isEmpty {
+                showMessage("Couldn't refresh streams: \(error.localizedDescription)", seconds: 4)
+            }
+        }
     }
 
     private func play(stream: RadioStream) async {
         guard let api = store.api else { return }
-        try? await api.playRadioStream(id: stream.id)
-        showMessage("Playing: \(stream.name)")
+        do {
+            try await api.playRadioStream(id: stream.id)
+            showMessage("Playing: \(stream.name)")
+        } catch {
+            showMessage("Couldn't play \(stream.name): \(error.localizedDescription)", seconds: 4)
+        }
     }
 
     private func delete(stream: RadioStream) async {
         guard let api = store.api else { return }
-        try? await api.deleteRadioStream(id: stream.id)
+        do {
+            try await api.deleteRadioStream(id: stream.id)
+        } catch {
+            showMessage("Couldn't delete \(stream.name): \(error.localizedDescription)", seconds: 4)
+        }
         await load()
     }
 
-    private func showMessage(_ msg: String) {
+    private func showMessage(_ msg: String, seconds: Double = 2) {
         withAnimation { actionMessage = msg }
         Task {
-            try? await Task.sleep(for: .seconds(2))
-            withAnimation { actionMessage = nil }
+            try? await Task.sleep(for: .seconds(seconds))
+            if actionMessage == msg {
+                withAnimation { actionMessage = nil }
+            }
         }
     }
 }

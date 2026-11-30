@@ -5,12 +5,21 @@ struct WatchNowPlayingView: View {
     @State private var status: PlayerStatus?
     @State private var confirmingRemove = false
     @State private var removing = false
+    @State private var errorMessage: String?
+    @State private var unreachable = false
 
     var body: some View {
         VStack(spacing: 8) {
             songInfo
             progressBar
             transportControls
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            }
             playlistRemove
         }
         .padding(.horizontal, 4)
@@ -37,6 +46,10 @@ struct WatchNowPlayingView: View {
             } else if status?.stillPlaying == true {
                 Text("Streaming")
                     .font(.headline)
+            } else if status == nil && unreachable {
+                Label("Can't reach speaker", systemImage: "wifi.exclamationmark")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             } else {
                 Text("Not Playing")
                     .font(.caption)
@@ -118,7 +131,11 @@ struct WatchNowPlayingView: View {
         guard let api = store.api else { return }
         removing = true
         defer { removing = false }
-        try? await api.removePlayingSongFromPlaylist()
+        do {
+            try await api.removePlayingSongFromPlaylist()
+        } catch {
+            showError("Couldn't remove: \(error.localizedDescription)")
+        }
         await refresh()
     }
 
@@ -126,17 +143,36 @@ struct WatchNowPlayingView: View {
 
     private func control(_ action: Control) async {
         guard let api = store.api else { return }
-        switch action {
-        case .play: try? await api.resume()
-        case .pause: try? await api.stop()
-        case .stop: try? await api.stop()
-        case .skip: try? await api.skipToNext()
+        do {
+            switch action {
+            case .play: try await api.resume()
+            case .pause: try await api.stop()
+            case .stop: try await api.stop()
+            case .skip: try await api.skipToNext()
+            }
+        } catch {
+            showError(error.localizedDescription)
         }
         await refresh()
     }
 
+    /// Background poll (every 3 s, so it retries by itself).
     private func refresh() async {
         guard let api = store.api else { return }
-        status = try? await api.getPlayerStatus()
+        do {
+            status = try await api.getPlayerStatus()
+            unreachable = false
+        } catch {
+            status = nil
+            unreachable = true
+        }
+    }
+
+    private func showError(_ text: String) {
+        errorMessage = text
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if errorMessage == text { errorMessage = nil }
+        }
     }
 }

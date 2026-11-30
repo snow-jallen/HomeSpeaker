@@ -11,6 +11,8 @@ struct QueueView: View {
     @State private var newPlaylistName = ""
     @State private var selectedTab: QueueTab = .speaker
     @State private var isEditingLocalQueue = false
+    @State private var loadError: String?
+    @State private var actionMessage: String?
 
     private var showTabs: Bool { !localPlayer.songs.isEmpty }
 
@@ -27,6 +29,16 @@ struct QueueView: View {
             .toolbar { toolbarContent }
             .refreshable { await loadServerQueue() }
             .task { await loadServerQueue() }
+            .overlay(alignment: .bottom) {
+                if let msg = actionMessage {
+                    Text(msg)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.bottom, 8)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
             .alert("Save as Playlist", isPresented: $showSavePlaylist) {
                 TextField("Playlist Name", text: $newPlaylistName)
                 Button("Save") { Task { await saveAsPlaylist() } }
@@ -64,6 +76,15 @@ struct QueueView: View {
             if isLoading && serverQueue.isEmpty {
                 ProgressView("Loading queue…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let loadError, serverQueue.isEmpty {
+                ContentUnavailableView {
+                    Label("Couldn't Load Queue", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(loadError)
+                } actions: {
+                    Button("Retry") { Task { await loadServerQueue() } }
+                        .buttonStyle(.borderedProminent)
+                }
             } else if serverQueue.isEmpty {
                 ContentUnavailableView {
                     Label("Queue is Empty", systemImage: "list.number")
@@ -232,19 +253,35 @@ struct QueueView: View {
         guard let api = store.api else { return }
         isLoading = true
         defer { isLoading = false }
-        serverQueue = (try? await api.getQueue()) ?? []
+        do {
+            serverQueue = try await api.getQueue()
+            loadError = nil
+        } catch {
+            loadError = error.localizedDescription
+            if !serverQueue.isEmpty {
+                showMessage("Couldn't refresh the queue: \(error.localizedDescription)", seconds: 4)
+            }
+        }
     }
 
     private func shuffleServerQueue() async {
         guard let api = store.api else { return }
-        try? await api.shuffleQueue()
+        do {
+            try await api.shuffleQueue()
+        } catch {
+            showMessage("Couldn't shuffle: \(error.localizedDescription)", seconds: 4)
+        }
         await loadServerQueue()
     }
 
     private func clearServerQueue() async {
         guard let api = store.api else { return }
-        try? await api.clearQueue()
-        serverQueue = []
+        do {
+            try await api.clearQueue()
+            serverQueue = []
+        } catch {
+            showMessage("Couldn't clear the queue: \(error.localizedDescription)", seconds: 4)
+        }
     }
 
     private func removeServerSong(at index: Int) async {
@@ -255,6 +292,7 @@ struct QueueView: View {
         }
     }
 
+    /// Sends the queue's order to the speaker; on failure says so and returns false.
     private func reorderServerQueue() async -> Bool {
         guard let api = store.api else { return false }
         let paths = serverQueue.compactMap(\.path)
@@ -262,18 +300,48 @@ struct QueueView: View {
             try await api.updateQueue(songPaths: paths)
             return true
         } catch {
+            showMessage("Couldn't update the queue: \(error.localizedDescription)", seconds: 4)
             return false
         }
     }
 
     private func saveAsPlaylist() async {
-        guard !newPlaylistName.isEmpty, let api = store.api else { return }
+        let name = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let api = store.api else { return }
         let sourceSongs = (selectedTab == .device && !localPlayer.songs.isEmpty) ? localPlayer.songs : serverQueue
         let paths = sourceSongs.compactMap(\.path)
         guard !paths.isEmpty else { return }
+        var failed = 0
+        var lastError: Error?
         for path in paths {
-            try? await api.addSongToPlaylist(playlistName: newPlaylistName, songPath: path)
+            do {
+                try await api.addSongToPlaylist(playlistName: name, songPath: path)
+            } catch {
+                failed += 1
+                lastError = error
+            }
         }
         newPlaylistName = ""
+        if let lastError {
+            let saved = paths.count - failed
+            showMessage(
+                saved == 0
+                    ? "Couldn't save \(name): \(lastError.localizedDescription)"
+                    : "Saved \(saved) of \(paths.count) songs to \(name)",
+                seconds: 4
+            )
+        } else {
+            showMessage("Saved \(name)")
+        }
+    }
+
+    private func showMessage(_ msg: String, seconds: Double = 2) {
+        withAnimation { actionMessage = msg }
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            if actionMessage == msg {
+                withAnimation { actionMessage = nil }
+            }
+        }
     }
 }

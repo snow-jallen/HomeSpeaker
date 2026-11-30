@@ -4,6 +4,7 @@ struct WatchRadioStreamsView: View {
     @Environment(ConnectionStore.self) private var store
     @State private var streams: [RadioStream] = []
     @State private var isLoading = false
+    @State private var loadError: String?
     @State private var actionMessage: String?
 
     var body: some View {
@@ -11,16 +12,17 @@ struct WatchRadioStreamsView: View {
             Group {
                 if isLoading && streams.isEmpty {
                     ProgressView()
+                } else if let loadError, streams.isEmpty {
+                    WatchLoadErrorView(message: loadError) {
+                        Task { await load() }
+                    }
                 } else if streams.isEmpty {
                     Text("No streams")
                         .foregroundStyle(.secondary)
                 } else {
                     List(streams) { stream in
                         Button {
-                            Task {
-                                try? await store.api?.playRadioStream(id: stream.id)
-                                flash(stream.name)
-                            }
+                            Task { await play(stream) }
                         } label: {
                             Text(stream.name)
                                 .font(.caption)
@@ -47,15 +49,32 @@ struct WatchRadioStreamsView: View {
     private func load() async {
         guard let api = store.api else { return }
         isLoading = true
-        streams = (try? await api.getRadioStreams()) ?? []
-        isLoading = false
+        defer { isLoading = false }
+        do {
+            streams = try await api.getRadioStreams()
+            loadError = nil
+        } catch {
+            loadError = error.localizedDescription
+        }
     }
 
-    private func flash(_ msg: String) {
+    private func play(_ stream: RadioStream) async {
+        guard let api = store.api else { return }
+        do {
+            try await api.playRadioStream(id: stream.id)
+            flash(stream.name)
+        } catch {
+            flash("Couldn't play", seconds: 3)
+        }
+    }
+
+    private func flash(_ msg: String, seconds: Double = 1.5) {
         withAnimation { actionMessage = msg }
         Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            withAnimation { actionMessage = nil }
+            try? await Task.sleep(for: .seconds(seconds))
+            if actionMessage == msg {
+                withAnimation { actionMessage = nil }
+            }
         }
     }
 }

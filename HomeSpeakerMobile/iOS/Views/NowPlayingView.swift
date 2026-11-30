@@ -327,8 +327,7 @@ struct NowPlayingView: View {
                     // otherwise a status update landing between finger-up and the
                     // request completing snaps the slider back to the old value.
                     Task {
-                        try? await api.setVolume(Int(volume))
-                        await speaker.refreshNow()
+                        await run { try await api.setVolume(Int(volume)) }
                         isDraggingVolume = false
                     }
                 }
@@ -543,6 +542,7 @@ struct SleepTimerSheet: View {
     let onDismiss: () -> Void
 
     @State private var selectedMinutes = 30
+    @State private var errorMessage: String?
     let options = [15, 30, 45, 60, 90, 120]
 
     var body: some View {
@@ -558,7 +558,7 @@ struct SleepTimerSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                         Button("Cancel Timer", role: .destructive) {
-                            Task { try? await api.cancelSleepTimer(); onDismiss() }
+                            Task { await run { try await api.cancelSleepTimer() } }
                         }
                     }
                 }
@@ -572,7 +572,13 @@ struct SleepTimerSheet: View {
                 }
                 Section {
                     Button("Start Timer") {
-                        Task { try? await api.setSleepTimer(minutes: selectedMinutes); onDismiss() }
+                        Task { await run { try await api.setSleepTimer(minutes: selectedMinutes) } }
+                    }
+                }
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .foregroundStyle(.red)
                     }
                 }
             }
@@ -583,6 +589,17 @@ struct SleepTimerSheet: View {
                     Button("Cancel") { onDismiss() }
                 }
             }
+        }
+    }
+
+    /// Runs the timer command and closes the sheet, or stays open showing why it failed.
+    private func run(_ command: () async throws -> Void) async {
+        errorMessage = nil
+        do {
+            try await command()
+            onDismiss()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

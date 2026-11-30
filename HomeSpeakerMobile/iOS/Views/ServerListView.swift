@@ -56,6 +56,7 @@ struct ServerListView: View {
     @State private var showAdd = false
     @State private var editingConnection: ServerConnection?
     @State private var addingSpeaker: DiscoveredSpeaker?
+    @State private var deletingConnection: ServerConnection?
 
     var body: some View {
         List {
@@ -90,11 +91,14 @@ struct ServerListView: View {
                     }
                     .foregroundStyle(.primary)
                     .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            store.remove(connection)
+                        // No destructive role: that would animate the row away
+                        // before the delete is confirmed.
+                        Button {
+                            deletingConnection = connection
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }
+                        .tint(.red)
                         Button {
                             editingConnection = connection
                         } label: {
@@ -121,6 +125,22 @@ struct ServerListView: View {
         }
         .sheet(item: $addingSpeaker) { speaker in
             AddEditServerView(prefill: speaker)
+        }
+        .confirmationDialog(
+            "Remove Server?",
+            isPresented: Binding(
+                get: { deletingConnection != nil },
+                set: { if !$0 { deletingConnection = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: deletingConnection
+        ) { connection in
+            Button("Remove \(connection.name)", role: .destructive) {
+                store.remove(connection)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This only removes it from this app. The speaker keeps its music and settings.")
         }
         .onAppear { browser.start() }
         .onDisappear { browser.stop() }
@@ -233,7 +253,7 @@ struct AddEditServerView: View {
                 } header: {
                     Text("Away From Home")
                 } footer: {
-                    Text("Used when the address above can't be reached, e.g. kitchen.boston-cloud.ts.net over Tailscale. Uses https unless you type http://.")
+                    Text("Used when the address above can't be reached, e.g. speaker.your-tailnet.ts.net over Tailscale. Uses https unless you type http://.")
                 }
             }
             .navigationTitle(isEditing ? "Edit Server" : "Add Server")
