@@ -1,0 +1,37 @@
+name: CI
+
+# Builds the solution in Debug (TreatWarningsAsErrors) and runs the unit tests on every branch and pull
+# request. build-and-push.yml runs the same build and tests before it builds the image.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Set up .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        global-json-file: global.json
+
+    - name: Build
+      run: dotnet build HomeSpeaker.sln
+
+    - name: Test
+      run: dotnet test HomeSpeaker.Server2.Tests --no-build

@@ -5,9 +5,8 @@ name: iOS Build
 # project is uploaded as an artifact so it can be committed back.
 
 on:
+  # Every branch, master included; the paths filter keeps it to app changes.
   push:
-    branches-ignore:
-      - master
     paths:
       - 'HomeSpeakerMobile/**'
       - '.github/workflows/ios-build.yml'
@@ -28,6 +27,8 @@ jobs:
         working-directory: HomeSpeakerMobile
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Show Xcode version
         run: xcodebuild -version

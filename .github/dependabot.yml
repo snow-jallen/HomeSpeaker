@@ -5,3 +5,36 @@ updates:
     directory: /
     schedule:
       interval: monthly
+
+  # NuGet packages of HomeSpeaker.sln (Server2, Shared, Server2.Tests).
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      nuget-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Microsoft.* / System.* majors follow the .NET major version (net10.0); move those by hand with the TFM.
+      - dependency-name: "Microsoft.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "System.*"
+        update-types: ["version-update:semver-major"]
+      # BlueZScanner depends on version-specific Tmds.DBus.Protocol 0.94.x behaviour (MessageWriter is a struct,
+      # MatchRule.PathNamespace is rejected by dbus-daemon); in 0.x a minor bump can break that, so patches only.
+      - dependency-name: "Tmds.DBus.Protocol"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  # Base images in HomeSpeaker.Server2/Dockerfile.base and Dockerfile (aspnet:10.0, sdk:10.0). They float on the
+  # 10.0 tag on purpose (the weekly base rebuild picks up patches), so this only proposes a new major (.NET 11),
+  # which also needs the target framework changed.
+  - package-ecosystem: docker
+    directory: /HomeSpeaker.Server2
+    schedule:
+      interval: weekly
+
+  # Pinned third-party images in docker-compose.yml (shairport-sync, Aspire dashboard).
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: monthly
