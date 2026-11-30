@@ -6,7 +6,7 @@
 # this one and so skips the slow apt-get step on every push.
 
 # Deliberately the floating 10.0 tag, not a digest: the weekly rebuild picks up each 10.0.x patch.
-FROM mcr.microsoft.com/dotnet/aspnet:10.0
+FROM mcr.microsoft.com/dotnet/aspnet:11.0
 
 # Install runtime dependencies in one layer with cleanup
 # upgrade: apply security fixes for the packages already in the upstream image
