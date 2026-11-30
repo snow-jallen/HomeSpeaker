@@ -9,24 +9,8 @@ public class OnDiskDataStore : IDataStore
     // ever enumerates a list that is being cleared or filled.
     private volatile List<Song> songs = new();
 
-    public void Add(Song song)
-    {
-        var next = new List<Song>(songs);
-        song.SongId = next.Count;
-        next.Add(song);
-        songs = next;
-    }
-
-    public void ReplaceAll(IEnumerable<Song> songs)
-    {
-        var next = songs.ToList();
-        for (var i = 0; i < next.Count; i++)
-        {
-            next[i].SongId = i;
-        }
-
-        this.songs = next;
-    }
+    // Ids are not list positions: Mp3Library assigns stable, path-derived ids (SongIds) before calling this.
+    public void ReplaceAll(IEnumerable<Song> songs) => this.songs = songs.ToList();
 
     public void UpdateSong(int songId, string name, string artist, string album)
     {

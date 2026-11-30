@@ -24,6 +24,12 @@ public interface IMusicPlayer : IDisposable
     bool SleepTimerActive { get; }
     TimeSpan? SleepTimerRemaining { get; }
 
+    /// <summary>
+    /// Why playback isn't working right now (the audio device keeps failing and the queue is on hold, or a
+    /// radio stream dropped and is reconnecting), or null. The same text is raised through <see cref="PlayerEvent"/>.
+    /// </summary>
+    string? PlaybackProblem => null;
+
     event EventHandler<string> PlayerEvent;
 
     static readonly char[] Separators = new char[] { ' ', '%', '[', ']' };

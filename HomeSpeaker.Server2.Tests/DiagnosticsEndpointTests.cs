@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using HomeSpeaker.Server2.Settings;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace HomeSpeaker.Server2.Tests;
 
@@ -11,6 +12,9 @@ public class DiagnosticsEndpointTests
     {
         using var factory = new TestServerFactory();
         using var client = factory.CreateClient();
+
+        // LifecycleEvents (removed with the other hosted services here) starts the first scan in the app.
+        await factory.Services.GetRequiredService<Mp3Library>().StartLoading().WaitAsync(TimeSpan.FromSeconds(30));
 
         using var json = JsonDocument.Parse(await client.GetStringAsync(new Uri("/api/diagnostics", UriKind.Relative)));
         var root = json.RootElement;

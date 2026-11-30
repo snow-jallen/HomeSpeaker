@@ -35,6 +35,8 @@ public class ChattyMusicPlayer : IMusicPlayer, IDisposable
 
     public TimeSpan? SleepTimerRemaining => actualPlayer.SleepTimerRemaining;
 
+    public string? PlaybackProblem => actualPlayer.PlaybackProblem;
+
     public event EventHandler<string>? PlayerEvent;
 
     public void ClearQueue()

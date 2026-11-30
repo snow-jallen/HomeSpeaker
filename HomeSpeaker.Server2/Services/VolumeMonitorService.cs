@@ -1,7 +1,14 @@
 namespace HomeSpeaker.Server2.Services;
 
+/// <summary>
+/// Notices volume changes made outside the app (the physical knob, AirPlay) and publishes them. Its poll
+/// is what keeps the player's cached volume fresh: <see cref="LinuxSoxMusicPlayer"/> runs amixer at most
+/// every couple of seconds no matter how many clients ask, so this is the one steady reader.
+/// </summary>
 public class VolumeMonitorService : BackgroundService
 {
+    private static readonly TimeSpan pollInterval = TimeSpan.FromSeconds(2);
+
     private readonly IMusicPlayer musicPlayer;
     private readonly PlayerStateService playerStateService;
     private readonly ILogger<VolumeMonitorService> logger;
@@ -26,7 +33,7 @@ public class VolumeMonitorService : BackgroundService
                 var currentVolume = await musicPlayer.GetVolume();
                 if (currentVolume != playerStateService.Volume)
                 {
-                    logger.LogInformation("Volume changed: {OldVolume} -> {NewVolume}", playerStateService.Volume, currentVolume);
+                    logger.LogDebug("Volume changed: {OldVolume} -> {NewVolume}", playerStateService.Volume, currentVolume);
                     playerStateService.UpdateVolume(currentVolume);
                 }
             }
@@ -35,7 +42,14 @@ public class VolumeMonitorService : BackgroundService
                 logger.LogDebug(ex, "Error polling volume");
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
+            try
+            {
+                await Task.Delay(pollInterval, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
         }
     }
 }

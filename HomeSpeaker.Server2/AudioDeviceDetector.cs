@@ -10,8 +10,9 @@ namespace HomeSpeaker.Server2;
 public class AudioDeviceDetector
 {
     private readonly ILogger<AudioDeviceDetector> logger;
-    private string? selectedCard;
-    private string? selectedMixerControl;
+    // Re-detection (after amixer failures) writes these while players read them from other threads.
+    private volatile string? selectedCard;
+    private volatile string? selectedMixerControl;
 
     public AudioDeviceDetector(ILogger<AudioDeviceDetector> logger)
     {
@@ -34,7 +35,7 @@ public class AudioDeviceDetector
     /// </summary>
     public async Task DetectAndSelectDeviceAsync()
     {
-        logger.LogInformation("Starting audio device detection...");
+        logger.LogDebug("Starting audio device detection...");
 
         // Check for environment variable override
         var envCard = Environment.GetEnvironmentVariable("ALSA_CARD");
@@ -51,13 +52,14 @@ public class AudioDeviceDetector
 
         if (devices.Count == 0)
         {
+            // Logged once per detection, and the player re-detects at most once a minute.
             logger.LogWarning("No audio devices found!");
             return;
         }
 
         foreach (var device in devices)
         {
-            logger.LogInformation("Found audio device: Card {CardNumber} [{CardName}]: {Description}",
+            logger.LogDebug("Found audio device: Card {CardNumber} [{CardName}]: {Description}",
                 device.CardNumber, device.CardName, device.Description);
         }
 
@@ -91,7 +93,7 @@ public class AudioDeviceDetector
 
         try
         {
-            var process = new Process
+            using var process = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
@@ -159,7 +161,7 @@ public class AudioDeviceDetector
 
         try
         {
-            var process = new Process
+            using var process = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
