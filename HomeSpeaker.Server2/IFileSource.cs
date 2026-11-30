@@ -6,6 +6,23 @@ public interface IFileSource
     void SoftDelete(string path);
 
     string RootFolder { get; }
+
+    /// <summary>
+    /// The size and last-write time of <paramref name="path"/>, or null when unknown (the file is then
+    /// re-read on every rescan). <see cref="Mp3Library"/> re-reads tags only for files whose stamp changed.
+    /// </summary>
+    FileStamp? GetStamp(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? new FileStamp(info.Length, info.LastWriteTimeUtc) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
 }
 
 public class DefaultFileSource : IFileSource
