@@ -16,9 +16,14 @@ internal sealed class ApiTestHost : IDisposable
 {
     private readonly TestServerFactory factory;
 
-    public ApiTestHost(IDictionary<string, string?>? settings = null, Action<IServiceCollection>? configureServices = null)
+    public ApiTestHost(IDictionary<string, string?>? settings = null, Action<IServiceCollection>? configureServices = null, string? environment = null)
     {
         factory = new TestServerFactory();
+        if (environment is not null)
+        {
+            factory.WithEnvironment(environment);
+        }
+
         if (settings is not null)
         {
             factory.WithSettings(settings);

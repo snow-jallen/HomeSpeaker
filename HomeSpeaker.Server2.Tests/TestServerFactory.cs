@@ -27,6 +27,7 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
 {
     private readonly string rootDirectory = Path.Combine(Path.GetTempPath(), "homespeaker-tests-" + Guid.NewGuid().ToString("N"));
     private readonly Dictionary<string, string?> settings = new(StringComparer.OrdinalIgnoreCase);
+    private string environment = "Testing";
 
     public TestServerFactory()
     {
@@ -53,11 +54,29 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
         return this;
     }
 
+    /// <summary>
+    /// Runs the app under another environment name. The default is "Testing", not "Development", because
+    /// Development would load the developer's gitignored appsettings.Development.json (Nightscout URL, Govee
+    /// keys...) and make feature-gating tests depend on the machine. Use "Development" only for behavior
+    /// that exists only there (e.g. the OpenAPI document).
+    /// </summary>
+    public TestServerFactory WithEnvironment(string name)
+    {
+        environment = name;
+        return this;
+    }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        // Not "Development": that would load the developer's gitignored appsettings.Development.json
-        // (Nightscout URL, Govee keys...) and make feature-gating tests depend on the machine.
-        builder.UseEnvironment("Testing");
+        builder.UseEnvironment(environment);
+
+        // Development turns these on by default; keep them on everywhere so a captive dependency or a
+        // registration that can't be built fails every app-level test, whatever the environment.
+        builder.UseDefaultServiceProvider(options =>
+        {
+            options.ValidateScopes = true;
+            options.ValidateOnBuild = true;
+        });
         foreach (var pair in settings)
         {
             builder.UseSetting(pair.Key, pair.Value);

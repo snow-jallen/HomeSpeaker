@@ -13,8 +13,7 @@ public class DataLayerAppTests
     {
         using var factory = new TestServerFactory();
 
-        // Development turns on ValidateScopes/ValidateOnBuild, so the app booting at all means the registrations agree.
-        Assert.True(factory.Services.GetRequiredService<IHostEnvironment>().IsDevelopment());
+        // TestServerFactory turns on ValidateScopes/ValidateOnBuild, so the app booting at all means the registrations agree.
         Assert.NotNull(factory.Services.GetRequiredService<IDbContextFactory<MusicContext>>());
 
         await using var scope = factory.Services.CreateAsyncScope();

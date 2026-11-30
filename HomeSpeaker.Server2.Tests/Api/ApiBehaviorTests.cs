@@ -234,7 +234,7 @@ public sealed class ApiBehaviorTests
     [Fact]
     public async Task OpenApiDocument_IsServedInDevelopment()
     {
-        using var host = new ApiTestHost();
+        using var host = new ApiTestHost(environment: "Development");
         using var client = host.CreateClient();
 
         var response = await client.GetAsync(new Uri("/openapi/v1.json", UriKind.Relative));
