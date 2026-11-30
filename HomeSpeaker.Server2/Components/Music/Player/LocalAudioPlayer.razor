@@ -42,52 +42,53 @@
 }
 
 @code {
-    private Timer? statusTimer;
-    private bool isPlaying = false;
-    private double currentTime = 0;
-    private double duration = 0;
+    private bool isPlaying;
+    private double currentTime;
+    private double duration;
     private string currentTimeDisplay = "0:00";
     private string durationDisplay = "0:00";
-    private double progressPercent = 0;
+    private double progressPercent;
 
+    // No polling: audioPlayer.js pushes the browser player's status (about once a second while playing, and on
+    // play/pause/end) through BrowserAudioService.StatusChanged. Nothing runs while nothing plays locally.
     protected override void OnInitialized()
     {
         LocalQueueService.QueueChanged += OnQueueChanged;
         LocalQueueService.CurrentSongChanged += OnCurrentSongChanged;
-        
-        // Poll for status updates
-        statusTimer = new Timer(async _ =>
+        BrowserAudioService.StatusChanged += OnBrowserStatusChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Catch up once on a song already playing in this tab (e.g. coming back to the page); never during prerender.
+        if (firstRender && LocalQueueService.CurrentSong != null)
         {
             try
             {
-                await UpdatePlayerStatus();
+                apply(await BrowserAudioService.GetStatusAsync());
+                StateHasChanged();
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException or InvalidOperationException)
             {
-                Logger.LogError(ex, "Error updating player status");
+                Logger.LogDebug(ex, "Couldn't read the browser player's status");
             }
-        }, null, TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        }
     }
 
-    private async Task UpdatePlayerStatus()
+    private void OnBrowserStatusChanged(object? sender, BrowserPlayerStatus status) => _ = InvokeAsync(() =>
     {
-        try
-        {
-            var status = await BrowserAudioService.GetStatusAsync();
-            isPlaying = status.IsPlaying;
-            currentTime = status.CurrentTime;
-            duration = status.Duration;
-            
-            currentTimeDisplay = TimeSpan.FromSeconds(currentTime).ToString(@"mm\:ss");
-            durationDisplay = TimeSpan.FromSeconds(duration).ToString(@"mm\:ss");
-            progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
-            
-            await InvokeAsync(StateHasChanged);
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Error getting player status");
-        }
+        apply(status);
+        StateHasChanged();
+    });
+
+    private void apply(BrowserPlayerStatus status)
+    {
+        isPlaying = status.IsPlaying;
+        currentTime = status.CurrentTime;
+        duration = double.IsFinite(status.Duration) ? status.Duration : 0;
+        currentTimeDisplay = TimeSpan.FromSeconds(currentTime).ToString(@"mm\:ss", CultureInfo.InvariantCulture);
+        durationDisplay = TimeSpan.FromSeconds(duration).ToString(@"mm\:ss", CultureInfo.InvariantCulture);
+        progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
     }
 
     private async Task Play()
@@ -162,7 +163,7 @@
 
     public void Dispose()
     {
-        statusTimer?.Dispose();
+        BrowserAudioService.StatusChanged -= OnBrowserStatusChanged;
         LocalQueueService.QueueChanged -= OnQueueChanged;
         LocalQueueService.CurrentSongChanged -= OnCurrentSongChanged;
     }

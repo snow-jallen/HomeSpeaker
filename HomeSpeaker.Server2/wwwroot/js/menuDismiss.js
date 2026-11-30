@@ -39,5 +39,31 @@ window.menuDismiss = (function () {
         Array.from(active.values()).forEach(function (entry) { entry.requestClose(); });
     }
 
-    return { attach: attach, detach: detach, dismissAll: dismissAll };
+    function blockShell(blocked) {
+        if (window.idleController && window.idleController.blockShell) window.idleController.blockShell('menu', blocked);
+    }
+
+    // A full-screen panel (the app menu): dismissable like a menu, and modal while open, so focus moves into
+    // it, the page behind is inert, and closing it hands focus back to the button that opened it.
+    function openPanel(panelId, dotNetRef) {
+        attach(panelId, dotNetRef);
+        blockShell(true);
+        const panel = document.getElementById(panelId);
+        if (!panel) return;
+        const target = panel.querySelector('a.active[href]') || panel.querySelector('a[href], button');
+        if (target) target.focus();
+    }
+
+    function closePanel(panelId, returnFocusId) {
+        detach(panelId);
+        blockShell(false);
+        // Only if focus was lost with the panel; a page that focused its heading after navigating keeps it.
+        const active = document.activeElement;
+        if (!active || active === document.body || active === document.documentElement) {
+            const back = document.getElementById(returnFocusId);
+            if (back) back.focus();
+        }
+    }
+
+    return { attach: attach, detach: detach, dismissAll: dismissAll, openPanel: openPanel, closePanel: closePanel };
 })();

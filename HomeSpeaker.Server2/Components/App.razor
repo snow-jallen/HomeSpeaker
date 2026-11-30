@@ -3,24 +3,25 @@
 
 <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    @* Pinch-zoom stays on, except on the kiosk touchscreen (idleController.js also covers data-kiosk="auto"). *@
+    <meta name="viewport" content="@viewportContent" />
     <title>Home Speaker</title>
     <base href="/" />
-    <link href="css/bootswatch/dist/darkly/bootstrap.min.css" rel="stylesheet" />
-    <link href="_content/MudBlazor/MudBlazor.min.css" rel="stylesheet" />
+    @* Everything is served from wwwroot (no CDN), so the kiosk draws its icons and fonts without the internet,
+       and through @Assets, so each URL is fingerprinted and cached until the next deploy changes it. *@
+    <link href="@Assets["lib/bootswatch-darkly/bootstrap.min.css"]" rel="stylesheet" />
+    <link href="@Assets["lib/fonts/manrope.css"]" rel="stylesheet" />
+    <link href="@Assets["lib/fontawesome/css/all.min.css"]" rel="stylesheet" />
     <link href="@Assets["css/app.css"]" rel="stylesheet" />
     <link href="@Assets["css/glass.css"]" rel="stylesheet" />
     <link href="@Assets["css/anchors.css"]" rel="stylesheet" />
-    <link rel="icon" type="image/png" href="favicon.png" />
+    <link rel="icon" type="image/png" href="@Assets["favicon.png"]" />
     <link href="@Assets["HomeSpeaker.Server2.styles.css"]" rel="stylesheet" />
-    <link href="_content/Microsoft.Fast.Components.FluentUI/css/variables.css" rel="stylesheet" />
-    <script type="module" src="https://unpkg.com/@@fluentui/web-components@2.5.12/dist/web-components.min.js" integrity="sha384-B9ePtmiwD7pJfGUgwxxIjFKBR6071lQqyi/XajCEfCA0lOiSwI6D8OQp02fX16Tv" crossorigin="anonymous"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Manrope:wght@400;500;600;700;800&family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" integrity="sha512-iecdLmaskl7CVkqkXNQ/ZH/XLlvWZOJyj7Yy7tcenmpD1ypASozpmT/E0iPtmFIB46ZmdtAc9eNBvH0H/ZpiBw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+    <ImportMap />
     <HeadOutlet @rendermode="PageRenderMode" />
 </head>
 
-<body data-kiosk="@kioskAttribute" data-ambient="@ambientAttribute">
+<body data-kiosk="@kioskAttribute" data-ambient="@ambientAttribute" data-interactive="@(PageRenderMode is null ? "false" : "true")">
     <Routes @rendermode="PageRenderMode" />
 
     <div id="blazor-error-ui" role="alert" aria-live="assertive">
@@ -48,7 +49,7 @@
         <span class="hs-reconnect-text hs-reconnect-when-failed">Reloading…</span>
     </button>
 
-    <script src="_framework/blazor.web.js"></script>
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
     <script>
         // Tapping the pill resumes a paused circuit (which waits for the user), and otherwise reloads.
         document.getElementById('components-reconnect-modal').addEventListener('click', async function () {
@@ -62,45 +63,51 @@
             location.reload();
         });
 
-        // Kiosk self-healing: the touchscreen Pis have no keyboard, so a dead
-        // circuit must recover on its own. (The old version of this watched
-        // body classes, which blazor.server.js used - blazor.web.js signals
-        // reconnect state on its own #components-reconnect-modal element, so
-        // that watchdog never fired and a frozen page stayed frozen.)
-        //  1. Fast path: blazor.web.js marks the reconnect modal with a
-        //     terminal class when it gives up - reload right away.
-        //  2. Heartbeat: MainLayout beats over JS interop every minute. If
-        //     beats stop but the server answers HTTP, the circuit is dead
-        //     (typically the page loaded while the app was still warming up
-        //     after a deploy and the circuit never connected) - reload as
-        //     soon as the server is reachable again.
+        // Kiosk self-healing: the touchscreen Pis have no keyboard, so a dead circuit must recover on its own.
+        // Only pages with an interactive circuit are watched; a static page (/unlock) is never reloaded, so a
+        // half-typed PIN survives.
+        //  1. Fast path: blazor.web.js marks the reconnect modal with a terminal class when it gives up -
+        //     reload right away.
+        //  2. Heartbeat: MainLayout beats over JS interop every minute. Once the first beat has arrived, if
+        //     beats stop but the server answers HTTP, the circuit is dead - reload as soon as the server is
+        //     reachable again.
+        //  3. Never connected: an interactive page that hasn't beaten within a couple of minutes (it loaded
+        //     while the app was still warming up after a deploy) gets the same treatment.
         window.circuitWatchdog = (function () {
-            let lastBeat = Date.now();
+            const interactive = document.body.dataset.interactive === 'true';
+            const loadedAt = Date.now();
+            let lastBeat = null;
 
-            setInterval(function () {
-                const modal = document.getElementById('components-reconnect-modal');
-                if (modal && (modal.classList.contains('components-reconnect-failed') ||
-                              modal.classList.contains('components-reconnect-rejected') ||
-                              modal.classList.contains('components-reconnect-resume-failed'))) {
-                    location.reload();
-                }
-            }, 5000);
+            if (interactive) {
+                setInterval(function () {
+                    const modal = document.getElementById('components-reconnect-modal');
+                    if (modal && (modal.classList.contains('components-reconnect-failed') ||
+                                  modal.classList.contains('components-reconnect-rejected') ||
+                                  modal.classList.contains('components-reconnect-resume-failed'))) {
+                        location.reload();
+                    }
+                }, 5000);
 
-            setInterval(async function () {
-                if (Date.now() - lastBeat < 90000) return;
-                try {
-                    const resp = await fetch('/api/features', { cache: 'no-store' });
-                    if (resp.ok) location.reload();
-                } catch {
-                    // Server unreachable (mid-deploy); try again in 30s.
-                }
-            }, 30000);
+                setInterval(async function () {
+                    const since = lastBeat === null ? Date.now() - loadedAt : Date.now() - lastBeat;
+                    const limit = lastBeat === null ? 150000 : 90000;
+                    if (since < limit) return;
+                    try {
+                        const resp = await fetch('/api/features', { cache: 'no-store' });
+                        if (resp.ok) location.reload();
+                    } catch {
+                        // Server unreachable (mid-deploy); try again in 30s.
+                    }
+                }, 30000);
+            }
 
             return { beat: function () { lastBeat = Date.now(); } };
         })();
+
+        // The Queue page's tabs used Bootstrap's JS, which is no longer loaded; Blazor state drives them now.
+        // Kept as a no-op so a page that still calls it doesn't throw.
+        window.initializeTabs = function () { };
     </script>
-    <script src="_content/MudBlazor/MudBlazor.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js" integrity="sha384-geWF76RCwLtnZ8qwWowPQNguL3RmwHVBC9FhGdlKrxdiJJigb/j/68SIy3Te4Bkz" crossorigin="anonymous"></script>
     <script src="@Assets["keyboard.js"]"></script>
     <script src="@Assets["js/idleController.js"]"></script>
     <script src="@Assets["js/ambientSlideshow.js"]"></script>
@@ -108,140 +115,6 @@
     <script src="@Assets["js/albumArtDrop.js"]"></script>
     <script src="@Assets["js/clipPlayer.js"]"></script>
     <script src="@Assets["js/anchorMe.js"]"></script>
-    <script>
-        window.initializeTabs = () => {
-            // Initialize Bootstrap tabs
-            const tabElements = document.querySelectorAll('button[data-bs-toggle="tab"]');
-            tabElements.forEach(function (tabElement) {
-                new bootstrap.Tab(tabElement);
-            });
-        };
-
-        window.getBackgroundLuminance = function(element) {
-            try {
-                // Get the computed background color of the element or its closest parent with a background
-                let currentElement = element;
-                let backgroundColor = 'rgba(0, 0, 0, 0)';
-                
-                while (currentElement && currentElement !== document.body) {
-                    const computedStyle = window.getComputedStyle(currentElement);
-                    backgroundColor = computedStyle.backgroundColor;
-                    
-                    // If we found a non-transparent background, use it
-                    if (backgroundColor !== 'rgba(0, 0, 0, 0)' && backgroundColor !== 'transparent') {
-                        break;
-                    }
-                    currentElement = currentElement.parentElement;
-                }
-                
-                // If no background found, default to white
-                if (backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent') {
-                    backgroundColor = 'rgb(255, 255, 255)';
-                }
-                
-                // Parse RGB values
-                const rgb = backgroundColor.match(/\d+/g);
-                if (!rgb || rgb.length < 3) {
-                    return 0.5; // Default middle luminance
-                }
-                
-                const r = parseInt(rgb[0]);
-                const g = parseInt(rgb[1]);
-                const b = parseInt(rgb[2]);
-                
-                // Calculate relative luminance using sRGB color space
-                // Formula from WCAG 2.1 specification
-                const normalize = (color) => {
-                    const c = color / 255;
-                    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-                };
-                
-                const luminance = 0.2126 * normalize(r) + 0.7152 * normalize(g) + 0.0722 * normalize(b);
-                
-                return luminance;
-            } catch (error) {
-                console.warn('Error calculating background luminance:', error);
-                return 0.5; // Default middle luminance
-            }
-        };
-
-        // Grow title + artist font sizes to fill available vertical space in the now-playing card.
-        // Text wraps up to 2 lines each; font is as large as possible within that constraint.
-        window.fitNowPlaying = function () {
-            const title = document.getElementById('now-playing-title');
-            const artist = document.getElementById('now-playing-artist');
-            const status = document.querySelector('.now-playing-status');
-            if (!title || !status) return;
-
-            // Reset to stylesheet defaults before measuring so repeated calls are stable
-            title.style.fontSize = '';
-            if (artist) artist.style.fontSize = '';
-
-            const progressRow = status.querySelector('.progress-row');
-            const progressH = progressRow ? progressRow.offsetHeight + 8 : 0;
-            const available = status.clientHeight - progressH;
-            if (available < 20) return;
-
-            const artistRatio = 0.38;
-            const lineHeight = 1.18;
-
-            // Temporarily remove line-clamp so scrollHeight reflects true wrapped height
-            title.style.webkitLineClamp = 'unset';
-            if (artist) artist.style.webkitLineClamp = 'unset';
-
-            let low = 10, high = 160;
-            while (high - low > 0.5) {
-                const mid = (low + high) / 2;
-                title.style.fontSize = mid + 'px';
-                if (artist) artist.style.fontSize = (mid * artistRatio) + 'px';
-
-                // Cap each element at 2-lines worth of height
-                const maxTitleH = mid * lineHeight * 2 + 2;
-                const maxArtistH = mid * artistRatio * lineHeight * 2 + 2;
-                const effectiveTitleH = Math.min(title.scrollHeight, maxTitleH);
-                const effectiveArtistH = artist ? Math.min(artist.scrollHeight, maxArtistH) : 0;
-
-                if (effectiveTitleH + effectiveArtistH <= available) {
-                    low = mid;
-                } else {
-                    high = mid;
-                }
-            }
-
-            // Re-apply line-clamp and set final sizes
-            title.style.webkitLineClamp = '2';
-            if (artist) artist.style.webkitLineClamp = '2';
-            const finalSize = Math.floor(low);
-            title.style.fontSize = finalSize + 'px';
-            if (artist) artist.style.fontSize = Math.floor(finalSize * artistRatio) + 'px';
-        };
-
-        // Shrink/grow an element's font-size so its text fills (but does not overflow) its parent.
-        window.fitText = function (elementId, minPx, maxPx) {
-            const el = document.getElementById(elementId);
-            if (!el) return;
-            const parent = el.parentElement;
-            if (!parent) return;
-            const available = parent.clientWidth;
-            if (available === 0) return;
-
-            // Start at max and binary-search down to the largest size that fits.
-            let low = minPx, high = maxPx;
-            el.style.fontSize = high + 'px';
-            if (el.scrollWidth <= available) return; // already fits at max
-
-            while (high - low > 0.5) {
-                const mid = (low + high) / 2;
-                el.style.fontSize = mid + 'px';
-                if (el.scrollWidth <= available) {
-                    low = mid;
-                } else {
-                    high = mid;
-                }
-            }
-            el.style.fontSize = Math.floor(low) + 'px';
-        };
-    </script>
 </body>
 
 </html>
@@ -253,12 +126,18 @@
     // Pages marked [ExcludeFromInteractiveRouting] (e.g. /unlock) render as static SSR; all others stay interactive.
     private IComponentRenderMode? PageRenderMode => HttpContext?.AcceptsInteractiveRouting() == false ? null : InteractiveServer;
 
-    private string kioskAttribute => (HttpContext is null ? KioskMode.Off : Kiosk.Detect(HttpContext.Request)) switch
+    private KioskMode kioskMode => HttpContext is null ? KioskMode.Off : Kiosk.Detect(HttpContext.Request);
+
+    private string kioskAttribute => kioskMode switch
     {
         KioskMode.On => "true",
         KioskMode.Auto => "auto",
         _ => "false",
     };
+
+    private string viewportContent => kioskMode == KioskMode.On
+        ? "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+        : "width=device-width, initial-scale=1.0";
 
     private string ambientAttribute => HttpContext is not null && Kiosk.ShowsAmbient(HttpContext.Request) ? "true" : "false";
 }

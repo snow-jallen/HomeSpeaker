@@ -11,7 +11,7 @@
 
 <div class="hs-backdrop" aria-hidden="true"></div>
 
-<div class="hs-shell">
+<div class="hs-shell @(isFullBleed ? "hs-shell--full-bleed" : "") @(showMiniPlayer ? "hs-shell--with-mini" : "")">
     <header class="hs-topbar">
         @if (isHome)
         {
@@ -29,14 +29,32 @@
         }
         <div class="hs-topbar-spacer"></div>
         <Clock Format="h:mm" Class="hs-topbar-clock" />
-        <button type="button" class="glass glass-pill" aria-label="All pages" @onclick="ToggleMenu">
+        <button type="button" id="@AppMenu.ToggleId" class="glass glass-pill" aria-label="All pages" aria-haspopup="true"
+                aria-expanded="@(menuOpen ? "true" : "false")" aria-controls="@AppMenu.PanelId" @onclick="ToggleMenu">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"></path></svg>
         </button>
     </header>
 
-    <main class="hs-main @(isHome ? "hs-main--home" : "glass glass-panel")">
-        @Body
+    <main class="hs-main @(isHome ? "hs-main--home" : isFullBleed ? "hs-main--full-bleed" : "glass glass-panel")">
+        <ErrorBoundary @ref="errorBoundary">
+            <ChildContent>
+                @Body
+            </ChildContent>
+            <ErrorContent Context="exception">
+                <div class="glass hs-error-card" role="alert">
+                    <i class="fas fa-triangle-exclamation hs-error-icon" aria-hidden="true"></i>
+                    <div class="hs-error-title">Something went wrong on this page</div>
+                    <div class="hs-error-text">The rest of the app still works. Try again, or pick another page from the menu.</div>
+                    <button type="button" class="hs-error-retry" @onclick="RecoverFromError">Try again</button>
+                </div>
+            </ErrorContent>
+        </ErrorBoundary>
     </main>
+
+    @if (showMiniPlayer)
+    {
+        <MiniPlayer />
+    }
 </div>
 
 <AppMenu Open="menuOpen" OnClose="CloseMenu" />
@@ -52,20 +70,29 @@
     <NightClock />
 </div>
 
-<MudThemeProvider />
-<MudDialogProvider />
-<MudSnackbarProvider />
-
 @code {
+    // Pages that are one full-bleed frame (no glass panel or padding), e.g. NightScout's iframe.
+    private static readonly string[] fullBleedPages = ["nightscout"];
+
+    // Pages with their own player controls, so the shell's mini player stays out of their way.
+    private static readonly string[] pagesWithPlayer = ["", "queue"];
+
     private DotNetObjectReference<MainLayout>? dotNetHelper;
+    private ErrorBoundary? errorBoundary;
     private Timer? windowTimer;
     private bool menuOpen;
-    private bool isHome;
+    private string currentPage = string.Empty;
     private volatile bool disposed;
+
+    private bool isHome => currentPage.Length == 0;
+
+    private bool isFullBleed => fullBleedPages.Contains(currentPage, StringComparer.OrdinalIgnoreCase);
+
+    private bool showMiniPlayer => !pagesWithPlayer.Contains(currentPage, StringComparer.OrdinalIgnoreCase) && !isFullBleed;
 
     protected override void OnInitialized()
     {
-        isHome = computeIsHome(Navigation.Uri);
+        currentPage = pageOf(Navigation.Uri);
         Navigation.LocationChanged += onLocationChanged;
     }
 
@@ -106,9 +133,9 @@
             dotNetHelper = DotNetObjectReference.Create(this);
             await JSRuntime.InvokeVoidAsync("homeSpeakerKeyboard.init", dotNetHelper);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException)
         {
-            Logger.LogError(ex, "Error initializing keyboard shortcuts");
+            Logger.LogWarning(ex, "Error initializing keyboard shortcuts");
         }
 
         if (disposed)
@@ -122,9 +149,9 @@
             await JSRuntime.InvokeVoidAsync("idleController.init", new { idleSeconds = Configuration.GetValue("Ambient:IdleSeconds", 60) });
             await JSRuntime.InvokeVoidAsync("ambientSlideshow.init", new { slideSeconds = ImmichOptions.Value.SlideSeconds, maxVideoSeconds = ImmichOptions.Value.MaxVideoSeconds });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException)
         {
-            Logger.LogError(ex, "Error initializing the idle controller");
+            Logger.LogWarning(ex, "Error initializing the idle controller");
         }
 
         if (disposed)
@@ -152,6 +179,8 @@
 
     private void CloseMenu() => menuOpen = false;
 
+    private void RecoverFromError() => errorBoundary?.Recover();
+
     private async Task ShowPhotosAsync()
     {
         try
@@ -166,13 +195,19 @@
 
     private void onLocationChanged(object? sender, LocationChangedEventArgs e)
     {
-        isHome = computeIsHome(e.Location);
+        currentPage = pageOf(e.Location);
         menuOpen = false;
-        _ = InvokeAsync(StateHasChanged);
+        _ = InvokeAsync(() =>
+        {
+            // A page that failed gets a fresh start once the user goes somewhere else.
+            errorBoundary?.Recover();
+            StateHasChanged();
+        });
     }
 
-    private bool computeIsHome(string uri) =>
-        Navigation.ToBaseRelativePath(uri).Split('?', '#')[0].Length == 0;
+    // The first path segment, lower case: "" for Home, "queue", "nightscout"...
+    private string pageOf(string uri) =>
+        Navigation.ToBaseRelativePath(uri).Split('?', '#')[0].Split('/')[0].ToLowerInvariant();
 
     [JSInvokable]
     public async Task OnPlayPause()
@@ -188,6 +223,8 @@
             {
                 await HomeSpeaker.ResumePlayAsync();
             }
+
+            await Dashboard.RefreshStatusAsync();
         }
         catch (Exception ex)
         {
@@ -271,12 +308,26 @@
         }
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         disposed = true;
         Navigation.LocationChanged -= onLocationChanged;
         windowTimer?.Dispose();
-        dotNetHelper?.Dispose();
-        return ValueTask.CompletedTask;
+        if (dotNetHelper is null)
+        {
+            // Prerendered only: there is no browser to tell.
+            return;
+        }
+
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("homeSpeakerKeyboard.dispose");
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException or ObjectDisposedException)
+        {
+            // The page went with the circuit.
+        }
+
+        dotNetHelper.Dispose();
     }
 }

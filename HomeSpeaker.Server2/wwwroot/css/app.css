@@ -48,8 +48,8 @@
   --hs-shadow-lg: 0 8px 40px rgba(0, 0, 0, 0.7);
 
   /* Typography */
-  --hs-font-body: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
-  --hs-font-heading: "Syne", sans-serif;
+  --hs-font-body: "Manrope", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --hs-font-heading: "Manrope", system-ui, sans-serif;
   --hs-font-display: "Playfair Display", Georgia, serif;
   --hs-font-mono: "DM Mono", "SF Mono", monospace;
 }
@@ -775,7 +775,6 @@ textarea:focus,
   background-color: var(--hs-bg-card);
   border-color: rgba(201, 152, 90, 0.5);
   box-shadow: 0 0 0 3px rgba(201, 152, 90, 0.12);
-  outline: none;
   color: var(--hs-text-primary) !important;
 }
 
@@ -1052,7 +1051,6 @@ select:focus,
   background-color: var(--hs-bg-card);
   border-color: rgba(201, 152, 90, 0.5);
   box-shadow: 0 0 0 3px rgba(201, 152, 90, 0.12);
-  outline: none;
   color: var(--hs-text-primary);
 }
 

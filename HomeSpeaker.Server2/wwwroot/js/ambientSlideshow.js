@@ -100,6 +100,8 @@ window.ambientSlideshow = (function () {
         showToken++;
         document.querySelectorAll('.hs-slide').forEach(function (el) { el.classList.remove('is-visible'); });
         document.documentElement.style.setProperty('--hs-photo', 'none');
+        // No photo behind the shell: glass.css then skips the backdrop's full-screen blur.
+        document.documentElement.classList.remove('hs-has-photo');
         setText('.hs-caption-place', '');
         setText('.hs-caption-when', '');
         disposeVideoListeners();
@@ -325,6 +327,7 @@ window.ambientSlideshow = (function () {
         if (style) console.debug('ambientSlideshow: portrait style', style, item.id);
 
         document.documentElement.style.setProperty('--hs-photo', 'url("' + item.url + '")');
+        document.documentElement.classList.add('hs-has-photo');
         backdropReady = true;
         applyMeta(item);
 

@@ -25,22 +25,21 @@
 
 /* Blazor's reconnect UI (App.razor): a small glass pill at the bottom center. Blazor puts the
    state on it as components-reconnect-* classes; it's hidden otherwise. It fades in after a
-   second so a brief blip doesn't flash it. The !importants beat MudBlazor's own rule for this id,
-   which paints it solid. */
+   second so a brief blip doesn't flash it. */
 #components-reconnect-modal {
   display: none;
   position: fixed;
   left: 50%;
   bottom: 20px;
   transform: translateX(-50%);
-  z-index: 100000 !important;
+  z-index: 100000;
   align-items: center;
   gap: 10px;
   height: 44px;
   padding: 0 20px 0 16px;
   border: 1px solid var(--glass-border);
   border-radius: 999px;
-  background: rgba(22, 22, 26, 0.72) !important;
+  background: rgba(22, 22, 26, 0.72);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
   color: var(--glass-text);
@@ -1979,8 +1978,6 @@ textarea.glass-input::placeholder {
 input.glass-input:focus,
 textarea.glass-input:focus,
 select.glass-input:focus {
-  outline: none;
-  box-shadow: none;
   border-color: rgba(255, 255, 255, 0.4);
   background: rgba(255, 255, 255, 0.1);
   color: var(--glass-text) !important;
@@ -2186,72 +2183,6 @@ dialog.glass-dialog::backdrop {
   height: 22px;
   margin: 0;
   accent-color: #fff;
-}
-
-/* MudBlazor dialogs, popovers and overlay: glass theme. Keep MudBlazor's own z-index. */
-.mud-overlay .mud-overlay-scrim {
-  background: rgba(0, 0, 0, 0.55);
-}
-
-.mud-dialog,
-.mud-popover {
-  border: 1px solid var(--glass-border);
-  border-radius: var(--glass-radius-card);
-  background: rgba(28, 28, 34, 0.9);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  color: var(--glass-text);
-  font-family: var(--glass-font);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55);
-}
-
-.mud-popover {
-  border-radius: 20px;
-}
-
-.mud-dialog .mud-dialog-title {
-  padding: 20px 24px 8px;
-  font-family: var(--glass-font);
-  font-size: 20px;
-  font-weight: 800;
-  color: var(--glass-text);
-}
-
-.mud-dialog .mud-dialog-content {
-  padding: 8px 24px;
-  font-family: var(--glass-font);
-  font-size: 15px;
-  color: var(--glass-text);
-}
-
-.mud-dialog .mud-dialog-actions {
-  gap: 8px;
-  padding: 12px 24px 20px;
-}
-
-.mud-dialog .mud-typography,
-.mud-popover .mud-typography,
-.mud-popover .mud-list-item,
-.mud-popover .mud-menu-item {
-  font-family: var(--glass-font);
-  color: var(--glass-text);
-}
-
-.mud-popover .mud-list-item {
-  min-height: 44px;
-}
-
-.mud-popover .mud-list-item:hover,
-.mud-popover .mud-list-item.mud-selected-item {
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.mud-dialog .mud-button-root {
-  min-height: 44px;
-  border-radius: var(--glass-radius-pill);
-  font-family: var(--glass-font);
-  font-weight: 700;
-  text-transform: none;
 }
 
 .glass-progress {
@@ -2773,7 +2704,6 @@ dialog.glass-dialog--picker[open] {
 .glass-thumb:hover,
 .glass-thumb:focus-visible {
   border-color: rgba(255, 255, 255, 0.6);
-  outline: none;
 }
 
 .glass-thumb.is-selected {
@@ -3202,7 +3132,6 @@ input.glass-input[type="file"]::file-selector-button {
 
 .album-art-drop:focus,
 .album-art-drop:focus-within {
-  outline: none;
   border-color: rgba(255, 255, 255, 0.45);
 }
 
@@ -3235,7 +3164,6 @@ input.glass-input[type="file"]::file-selector-button {
 .album-art-candidate:hover,
 .album-art-candidate:focus-visible {
   border-color: rgba(255, 255, 255, 0.6);
-  outline: none;
 }
 
 .album-art-candidate.is-selected {

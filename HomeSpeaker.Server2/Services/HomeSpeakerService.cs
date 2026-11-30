@@ -3,14 +3,15 @@ using HomeSpeaker.Server2.Models;
 using HomeSpeaker.Server2.Services.YouTube;
 using Microsoft.EntityFrameworkCore;
 using SharedPlayerStatus = HomeSpeaker.Shared.PlayerStatus;
-using SharedSong = HomeSpeaker.Shared.Song;
 
 namespace HomeSpeaker.Server2.Services;
 
 /// <summary>
 /// Server-side service for Blazor components. Provides direct access to backend music player functionality.
+/// Scoped (one per circuit or request) but listens to singletons, so it unsubscribes on dispose; otherwise every
+/// prerender and circuit would stay reachable from the player and leak its whole scope.
 /// </summary>
-public class HomeSpeakerService
+public sealed class HomeSpeakerService : IDisposable
 {
     private readonly ILogger<HomeSpeakerService> logger;
     private readonly Mp3Library library;
@@ -21,8 +22,15 @@ public class HomeSpeakerService
     private readonly IServiceProvider serviceProvider;
     private readonly PlayerStateService playerStateService;
 
+    private bool disposed;
+
+    /// <summary>The speaker's queue changed: from this circuit's own calls, or (via <see cref="PlayerStateService"/>)
+    /// from any other device, the watch, Siri or Autoplay.</summary>
     public event EventHandler? QueueChanged;
+
+    /// <summary>A player event (its message), from any source.</summary>
     public event Action<string>? StatusChanged;
+
     public event EventHandler? LibraryChanged;
 
     public HomeSpeakerService(
@@ -44,18 +52,32 @@ public class HomeSpeakerService
         this.serviceProvider = serviceProvider;
         this.playerStateService = playerStateService;
 
-        // Forward player events
-        this.musicPlayer.PlayerEvent += (sender, msg) =>
-        {
-            StatusChanged?.Invoke(msg);
-        };
-
-        // Forward library change events
-        this.library.LibraryChanged += (sender, e) =>
-        {
-            LibraryChanged?.Invoke(this, e);
-        };
+        this.musicPlayer.PlayerEvent += onPlayerEvent;
+        this.library.LibraryChanged += onLibraryChanged;
+        this.playerStateService.QueueChanged += onSharedQueueChanged;
     }
+
+    public void Dispose()
+    {
+        if (disposed)
+        {
+            return;
+        }
+
+        disposed = true;
+        musicPlayer.PlayerEvent -= onPlayerEvent;
+        library.LibraryChanged -= onLibraryChanged;
+        playerStateService.QueueChanged -= onSharedQueueChanged;
+        QueueChanged = null;
+        StatusChanged = null;
+        LibraryChanged = null;
+    }
+
+    private void onPlayerEvent(object? sender, string message) => StatusChanged?.Invoke(message);
+
+    private void onLibraryChanged(object? sender, EventArgs e) => LibraryChanged?.Invoke(this, e);
+
+    private void onSharedQueueChanged() => QueueChanged?.Invoke(this, EventArgs.Empty);
 
     // Volume
     public async Task SetVolumeAsync(int volume0to100)
@@ -70,30 +92,7 @@ public class HomeSpeakerService
     }
 
     // Player status - returns clean domain model
-    public async Task<SharedPlayerStatus> GetStatusAsync()
-    {
-        var status = musicPlayer.Status;
-        var currentSong = status?.CurrentSong;
-
-        return await Task.FromResult(new SharedPlayerStatus
-        {
-            Volume = await musicPlayer.GetVolume(),
-            StillPlaying = musicPlayer.StillPlaying,
-            PercentComplete = status?.PercentComplete ?? 0,
-            Elapsed = status?.Elapsed ?? TimeSpan.Zero,
-            Remaining = status?.Remaining ?? TimeSpan.Zero,
-            IsStream = status?.IsStream ?? false,
-            StreamName = status?.StreamName,
-            CurrentSong = currentSong != null ? new SharedSong
-            {
-                SongId = currentSong.SongId,
-                Path = currentSong.Path ?? string.Empty,
-                Name = currentSong.Name,
-                Artist = currentSong.Artist ?? string.Empty,
-                Album = currentSong.Album ?? string.Empty
-            } : null
-        });
-    }
+    public Task<SharedPlayerStatus> GetStatusAsync() => PlayerStatusReader.ReadAsync(musicPlayer);
 
     // Queue management
     public async Task UpdateQueueAsync(List<SongViewModel> songs)
@@ -228,16 +227,24 @@ public class HomeSpeakerService
         }
     }
 
-    public async Task ResumePlayAsync()
+    /// <summary>
+    /// Resumes whatever the player last had (a stopped song or station, or the queue), like the REST endpoint does.
+    /// Returns false when it was already playing or there was nothing to resume, so the UI can say so.
+    /// </summary>
+    public async Task<bool> ResumePlayAsync()
     {
-        await Task.Run(() =>
+        var resumed = await Task.Run(() =>
         {
-            if (!musicPlayer.StillPlaying && musicPlayer.SongQueue.Any())
+            if (musicPlayer.StillPlaying)
             {
-                musicPlayer.ResumePlay();
+                return false;
             }
+
+            musicPlayer.ResumePlay();
+            return musicPlayer.StillPlaying;
         });
         QueueChanged?.Invoke(this, EventArgs.Empty);
+        return resumed;
     }
 
     public async Task SkipToNextAsync()
