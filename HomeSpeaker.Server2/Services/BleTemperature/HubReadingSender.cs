@@ -10,13 +10,15 @@ public sealed class HubReadingSender
 {
     private readonly IHttpClientFactory httpClientFactory;
     private readonly ILogger<HubReadingSender> logger;
+    private readonly IConfiguration? configuration;
     private readonly Dictionary<string, SensorReading> pending = new(StringComparer.OrdinalIgnoreCase);
     private bool failing;
 
-    public HubReadingSender(IHttpClientFactory httpClientFactory, ILogger<HubReadingSender> logger)
+    public HubReadingSender(IHttpClientFactory httpClientFactory, ILogger<HubReadingSender> logger, IConfiguration? configuration = null)
     {
         this.httpClientFactory = httpClientFactory;
         this.logger = logger;
+        this.configuration = configuration;
     }
 
     /// <summary>Queues <paramref name="readings"/> and posts everything queued. Called by one worker at a time.</summary>
@@ -40,7 +42,13 @@ public sealed class HubReadingSender
         try
         {
             var client = httpClientFactory.CreateClient(BluetoothTemperatureService.HubClient);
-            using var response = await client.PostAsJsonAsync(new Uri(hub, "api/temperature/readings"), batch, cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(hub, "api/temperature/readings")) { Content = JsonContent.Create(batch) };
+            if (configuration is not null && HubToken.From(configuration) is { } token)
+            {
+                request.Headers.Add(HubToken.HeaderName, token);
+            }
+
+            using var response = await client.SendAsync(request, cancellationToken);
             if ((int)response.StatusCode is >= 400 and < 500)
             {
                 // The hub refused these (bad data, or it isn't the hub): resending them unchanged would block every

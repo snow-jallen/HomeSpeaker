@@ -6,6 +6,11 @@ namespace HomeSpeaker.Server2.Tests.YouTube;
 
 public sealed class YouTubeDownloadQueueTests : IAsyncLifetime
 {
+    // Real-looking (11-character) video ids: the queue refuses anything else.
+    private const string A = "aaaaaaaaaaa";
+    private const string B = "bbbbbbbbbbb";
+    private const string C = "ccccccccccc";
+
     private readonly FakeDownloader downloader = new();
     private readonly YouTubeDownloadQueue queue;
 
@@ -26,69 +31,69 @@ public sealed class YouTubeDownloadQueueTests : IAsyncLifetime
     [Fact]
     public async Task DownloadsEveryVideoInOrderOneAtATime()
     {
-        queue.Enqueue([request("a"), request("b"), request("c")]);
+        queue.Enqueue([request(A), request(B), request(C)]);
 
-        await downloader.Started("a");
+        await downloader.Started(A);
         Assert.Equal([YouTubeDownloadStatus.Downloading, YouTubeDownloadStatus.Queued, YouTubeDownloadStatus.Queued], statuses());
 
-        downloader.Finish("a");
-        await downloader.Started("b");
-        downloader.Finish("b", alreadyThere: true);
-        await downloader.Started("c");
-        downloader.Finish("c");
+        downloader.Finish(A);
+        await downloader.Started(B);
+        downloader.Finish(B, alreadyThere: true);
+        await downloader.Started(C);
+        downloader.Finish(C);
         await waitUntil(() => queue.Snapshot().All(d => d.IsFinished));
 
         Assert.Equal([YouTubeDownloadStatus.Done, YouTubeDownloadStatus.AlreadyHad, YouTubeDownloadStatus.Done], statuses());
-        Assert.Equal(["a", "b", "c"], downloader.Order);
+        Assert.Equal([A, B, C], downloader.Order);
     }
 
     [Fact]
     public async Task AVideoAlreadyWaitingIsNotQueuedTwice()
     {
-        Assert.Equal(2, queue.Enqueue([request("a"), request("b")]));
-        Assert.Equal(1, queue.Enqueue([request("b"), request("c")]));
+        Assert.Equal(2, queue.Enqueue([request(A), request(B)]));
+        Assert.Equal(1, queue.Enqueue([request(B), request(C)]));
 
-        Assert.Equal(["a", "b", "c"], queue.Snapshot().Select(d => d.VideoId));
-        await downloader.Started("a");
+        Assert.Equal([A, B, C], queue.Snapshot().Select(d => d.VideoId));
+        await downloader.Started(A);
     }
 
     [Fact]
     public async Task ASavedVideoIsNotQueuedAgain()
     {
-        queue.Enqueue([request("a")]);
-        await downloader.Started("a");
-        downloader.Finish("a");
-        await waitUntil(() => queue.Find("a")!.IsFinished);
+        queue.Enqueue([request(A)]);
+        await downloader.Started(A);
+        downloader.Finish(A);
+        await waitUntil(() => queue.Find(A)!.IsFinished);
 
-        Assert.Equal(1, queue.Enqueue([request("a"), request("b")]));
-        Assert.Equal(["a", "b"], queue.Snapshot().Select(d => d.VideoId));
+        Assert.Equal(1, queue.Enqueue([request(A), request(B)]));
+        Assert.Equal([A, B], queue.Snapshot().Select(d => d.VideoId));
     }
 
     [Fact]
     public async Task AFailedVideoCanBeQueuedAgain()
     {
-        queue.Enqueue([request("a")]);
-        await downloader.Started("a");
-        downloader.Fail("a", "network down");
-        await waitUntil(() => queue.Find("a")!.IsFinished);
+        queue.Enqueue([request(A)]);
+        await downloader.Started(A);
+        downloader.Fail(A, "network down");
+        await waitUntil(() => queue.Find(A)!.IsFinished);
 
-        var failed = queue.Find("a")!;
+        var failed = queue.Find(A)!;
         Assert.Equal(YouTubeDownloadStatus.Failed, failed.Status);
         Assert.Equal("network down", failed.Error);
 
-        Assert.Equal(1, queue.Enqueue([request("a")]));
-        Assert.NotSame(failed, queue.Find("a"));
-        Assert.Equal(2, queue.Snapshot().Count(d => d.VideoId == "a"));
+        Assert.Equal(1, queue.Enqueue([request(A)]));
+        Assert.NotSame(failed, queue.Find(A));
+        Assert.Equal(2, queue.Snapshot().Count(d => d.VideoId == A));
     }
 
     [Fact]
     public async Task OneFailureDoesNotStopTheRest()
     {
-        queue.Enqueue([request("a"), request("b")]);
-        await downloader.Started("a");
-        downloader.Fail("a", "private video");
-        await downloader.Started("b");
-        downloader.Finish("b");
+        queue.Enqueue([request(A), request(B)]);
+        await downloader.Started(A);
+        downloader.Fail(A, "private video");
+        await downloader.Started(B);
+        downloader.Finish(B);
         await waitUntil(() => queue.Snapshot().All(d => d.IsFinished));
 
         Assert.Equal([YouTubeDownloadStatus.Failed, YouTubeDownloadStatus.Done], statuses());
@@ -97,56 +102,116 @@ public sealed class YouTubeDownloadQueueTests : IAsyncLifetime
     [Fact]
     public async Task CancelAllStopsTheCurrentDownloadAndSkipsTheRest()
     {
-        queue.Enqueue([request("a"), request("b"), request("c")]);
-        await downloader.Started("a");
+        queue.Enqueue([request(A), request(B), request(C)]);
+        await downloader.Started(A);
 
         queue.CancelAll();
         await waitUntil(() => queue.Snapshot().All(d => d.IsFinished));
 
         Assert.Equal([YouTubeDownloadStatus.Cancelled, YouTubeDownloadStatus.Cancelled, YouTubeDownloadStatus.Cancelled], statuses());
-        Assert.Equal(["a"], downloader.Order);
+        Assert.Equal([A], downloader.Order);
     }
 
     [Fact]
     public async Task ClearFinishedKeepsWhatIsStillGoing()
     {
-        queue.Enqueue([request("a"), request("b")]);
-        await downloader.Started("a");
-        downloader.Finish("a");
-        await downloader.Started("b");
+        queue.Enqueue([request(A), request(B)]);
+        await downloader.Started(A);
+        downloader.Finish(A);
+        await downloader.Started(B);
 
         queue.ClearFinished();
 
-        Assert.Equal(["b"], queue.Snapshot().Select(d => d.VideoId));
+        Assert.Equal([B], queue.Snapshot().Select(d => d.VideoId));
     }
 
     [Fact]
     public async Task ProgressIsReportedOnTheItem()
     {
-        queue.Enqueue([request("a")]);
-        await downloader.Started("a");
+        queue.Enqueue([request(A)]);
+        await downloader.Started(A);
 
-        downloader.Report("a", 0.42);
+        downloader.Report(A, 0.42);
 
-        Assert.Equal(0.42, queue.Find("a")!.Progress, 3);
+        Assert.Equal(0.42, queue.Find(A)!.Progress, 3);
     }
 
     [Fact]
     public void PlaylistRequestsShareTheTitleAndAreNumbered()
     {
-        var contents = new YouTubeLinkContents("Road Trip", [video("a"), video("b")]);
+        var contents = new YouTubeLinkContents("Road Trip", [video(A), video(B)]);
 
         var requests = YouTubeDownloads.RequestsFor(contents).ToList();
 
-        Assert.Equal([new YouTubeDownloadRequest("a", "Song a", "Channel", "Road Trip", 1), new YouTubeDownloadRequest("b", "Song b", "Channel", "Road Trip", 2)], requests);
+        Assert.Equal([new YouTubeDownloadRequest(A, "Song " + A, "Channel", "Road Trip", 1), new YouTubeDownloadRequest(B, "Song " + B, "Channel", "Road Trip", 2)], requests);
     }
 
     [Fact]
     public void ASingleVideoRequestHasNoCollection()
     {
-        var requests = YouTubeDownloads.RequestsFor(new YouTubeLinkContents(null, [video("a")])).ToList();
+        var requests = YouTubeDownloads.RequestsFor(new YouTubeLinkContents(null, [video(A)])).ToList();
 
-        Assert.Equal([new YouTubeDownloadRequest("a", "Song a", "Channel")], requests);
+        Assert.Equal([new YouTubeDownloadRequest(A, "Song " + A, "Channel")], requests);
+    }
+
+    [Theory]
+    [InlineData("a")]
+    [InlineData("../../etc/passwd")]
+    [InlineData("")]
+    public void ARequestWithoutAVideoIdIsRefused(string id)
+    {
+        var result = queue.TryEnqueue([request(id), request(A)]);
+
+        Assert.Equal(1, result.Added);
+        Assert.Equal(1, result.Invalid);
+        Assert.True(result.Rejected);
+        Assert.NotNull(result.Error);
+        Assert.Equal([A], queue.Snapshot().Select(d => d.VideoId));
+    }
+
+    [Fact]
+    public void AWatchLinkIsQueuedAsItsId()
+    {
+        Assert.Equal(1, queue.Enqueue([request("https://www.youtube.com/watch?v=" + A)]));
+        Assert.Equal(0, queue.Enqueue([request(A)]));
+
+        Assert.Equal([A], queue.Snapshot().Select(d => d.VideoId));
+    }
+
+    [Fact]
+    public void AFullQueueRefusesMore()
+    {
+        var many = Enumerable.Range(0, YouTubeDownloadQueue.MaxPending + 3)
+            .Select(i => request("v" + i.ToString("D10", System.Globalization.CultureInfo.InvariantCulture)))
+            .ToList();
+
+        var result = queue.TryEnqueue(many);
+
+        Assert.Equal(YouTubeDownloadQueue.MaxPending, result.Added);
+        Assert.Equal(3, result.OverCapacity);
+        Assert.Contains("full", result.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AThrowingSubscriberDoesNotStopDownloads()
+    {
+        queue.Changed += () => throw new InvalidOperationException("page went away");
+
+        queue.Enqueue([request(A), request(B)]);
+        await downloader.Started(A);
+        downloader.Finish(A);
+        await downloader.Started(B);
+        downloader.Finish(B);
+        await waitUntil(() => queue.Snapshot().All(d => d.IsFinished));
+
+        Assert.Equal([YouTubeDownloadStatus.Done, YouTubeDownloadStatus.Done], statuses());
+    }
+
+    [Fact]
+    public void EnsureRoom_RefusesUnderOneGigabyte()
+    {
+        YoutubeService.EnsureRoom(YoutubeService.MinFreeBytes);
+        Assert.Throws<IOException>(() => YoutubeService.EnsureRoom(YoutubeService.MinFreeBytes - 1));
     }
 
     private static YouTubeDownloadRequest request(string id) => new(id, "Song " + id, "Channel");

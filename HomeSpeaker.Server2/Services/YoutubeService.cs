@@ -33,6 +33,18 @@ public class YoutubeService : IYouTubeDownloader, IDisposable
     /// <summary>A pasted playlist link queues at most this many videos.</summary>
     public const int MaxPlaylistVideos = 500;
 
+    /// <summary>A download doesn't start with less free space than this on the media volume.</summary>
+    public const long MinFreeBytes = 1L * 1024 * 1024 * 1024;
+
+    /// <summary>Throws when <paramref name="availableBytes"/> is under <see cref="MinFreeBytes"/>.</summary>
+    public static void EnsureRoom(long availableBytes)
+    {
+        if (availableBytes < MinFreeBytes)
+        {
+            throw new IOException($"Less than 1 GB free on the music drive ({availableBytes / (1024 * 1024)} MB); not downloading.");
+        }
+    }
+
     public async Task<IEnumerable<VideoDto>> SearchAsync(string searchTerm, int maxItems = 50)
     {
         List<VideoDto> results = new();
@@ -134,6 +146,11 @@ public class YoutubeService : IYouTubeDownloader, IDisposable
     /// <inheritdoc />
     public async Task<bool> DownloadAsync(YouTubeDownloadRequest request, IProgress<double> progress, CancellationToken cancellationToken)
     {
+        if (VideoId.TryParse(request.VideoId) is not { } videoId)
+        {
+            throw new ArgumentException($"'{request.VideoId}' isn't a YouTube video id.", nameof(request));
+        }
+
         var folder = Path.Combine(config[ConfigKeys.MediaFolder]!, "YouTube Cache");
         if (!string.IsNullOrWhiteSpace(request.Collection))
         {
@@ -149,6 +166,7 @@ public class YoutubeService : IYouTubeDownloader, IDisposable
         }
 
         var ffmpegLocation = config[ConfigKeys.FFMpegLocation] ?? throw new InvalidOperationException("Missing ffmeg path in config: " + ConfigKeys.FFMpegLocation);
+        EnsureRoom(new DriveInfo(Path.GetFullPath(folder)).AvailableFreeSpace);
 
         // Download beside the destination under a name the library's *.mp3 watcher ignores, then move it
         // into place, so a half-finished or cancelled download never shows up as a song.
@@ -156,7 +174,7 @@ public class YoutubeService : IYouTubeDownloader, IDisposable
         logger.LogInformation("Beginning to cache {Title}", request.Title);
         try
         {
-            await client.Videos.DownloadAsync(VideoId.Parse(request.VideoId), partialPath, o => o
+            await client.Videos.DownloadAsync(videoId, partialPath, o => o
                 .SetFFmpegPath(ffmpegLocation)
                 .SetContainer(Container.Mp3)
                 .SetPreset(ConversionPreset.Medium), progress, cancellationToken);
