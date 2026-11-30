@@ -1,7 +1,5 @@
-@inject HomeSpeakerService svc
-
 <div class="glass-row queue-item @(IsCurrentSong ? "is-active" : "")" @onclick="HandleClick">
-    <i class="fas fa-grip-vertical glass-row-handle drag-handle" aria-hidden="true"></i>
+    <i class="fas fa-grip-vertical glass-row-handle drag-handle not-kiosk" aria-hidden="true"></i>
 
     <div class="glass-row-index">
         @if (IsCurrentSong)
@@ -16,41 +14,38 @@
 
     <div class="glass-row-text">
         <div class="glass-row-title">@SongViewModel?.Name</div>
-        @if (!string.IsNullOrEmpty(SongViewModel?.Artist) || !string.IsNullOrEmpty(SongViewModel?.Album))
+        @if (subtitle is { Length: > 0 })
         {
-            <div class="glass-row-sub">
-                @if (!string.IsNullOrEmpty(SongViewModel?.Artist))
-                {
-                    <span>@SongViewModel?.Artist</span>
-                }
-                @if (!string.IsNullOrEmpty(SongViewModel?.Artist) && !string.IsNullOrEmpty(SongViewModel?.Album))
-                {
-                    <span aria-hidden="true"> • </span>
-                }
-                @if (!string.IsNullOrEmpty(SongViewModel?.Album))
-                {
-                    <span>@SongViewModel?.Album</span>
-                }
-            </div>
+            <div class="glass-row-sub">@subtitle</div>
         }
     </div>
 
-    <div class="glass-row-actions">
+    <div class="glass-row-actions queue-item-actions" @onclick:stopPropagation="true">
         @if (ShowPlayButton && !IsCurrentSong)
         {
-            <button @onclick:stopPropagation="true"
-                    @onclick="HandlePlay"
-                    class="hs-icon-btn hs-icon-btn--filled"
-                    title="Play this song"
-                    aria-label="Play this song">
+            <button type="button" @onclick="HandlePlay" class="hs-icon-btn hs-icon-btn--filled" title="Play this song" aria-label="@($"Play {songName}")">
                 <i class="fas fa-play" aria-hidden="true"></i>
             </button>
         }
-        <button @onclick:stopPropagation="true"
-                @onclick="remove"
-                class="hs-icon-btn hs-icon-btn--filled"
-                title="Remove from queue"
-                aria-label="Remove from queue">
+        @if (OnPlayNext.HasDelegate && CanMoveUp && QueuePosition > 2)
+        {
+            <button type="button" @onclick="OnPlayNext" class="hs-icon-btn hs-icon-btn--filled queue-move" title="Play next" aria-label="@($"Play {songName} next")">
+                <i class="fas fa-angles-up" aria-hidden="true"></i>
+            </button>
+        }
+        @if (OnMoveUp.HasDelegate)
+        {
+            <button type="button" @onclick="OnMoveUp" class="hs-icon-btn hs-icon-btn--filled queue-move" disabled="@(!CanMoveUp)" title="Move up" aria-label="@($"Move {songName} up")">
+                <i class="fas fa-chevron-up" aria-hidden="true"></i>
+            </button>
+        }
+        @if (OnMoveDown.HasDelegate)
+        {
+            <button type="button" @onclick="OnMoveDown" class="hs-icon-btn hs-icon-btn--filled queue-move" disabled="@(!CanMoveDown)" title="Move down" aria-label="@($"Move {songName} down")">
+                <i class="fas fa-chevron-down" aria-hidden="true"></i>
+            </button>
+        }
+        <button type="button" @onclick="remove" class="hs-icon-btn hs-icon-btn--filled" title="Remove from queue" aria-label="@($"Remove {songName} from the queue")">
             <i class="fas fa-xmark" aria-hidden="true"></i>
         </button>
     </div>
@@ -74,6 +69,30 @@
 
     [Parameter]
     public bool ShowPlayButton { get; set; } = false;
+
+    [Parameter]
+    public bool CanMoveUp { get; set; }
+
+    [Parameter]
+    public bool CanMoveDown { get; set; }
+
+    [Parameter]
+    public EventCallback OnMoveUp { get; set; }
+
+    [Parameter]
+    public EventCallback OnMoveDown { get; set; }
+
+    /// <summary>Moves the song to the front of the queue.</summary>
+    [Parameter]
+    public EventCallback OnPlayNext { get; set; }
+
+    private string songName => SongViewModel?.Name ?? "song";
+
+    // Album is often just the artist again (YouTube downloads), so show it only when it adds something.
+    private string? subtitle => SongViewModel is null ? null
+        : string.Join(" • ", new[] { SongViewModel.Artist, SongViewModel.Album }
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase));
 
     async Task remove()
     {

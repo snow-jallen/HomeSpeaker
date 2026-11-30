@@ -8,26 +8,30 @@
     <div class="glass-page-header">
         <h1 class="glass-title">Playlists</h1>
         <div class="glass-page-actions">
-            <button @onclick="RefreshPlaylists" class="glass-btn glass-btn--ghost" title="Refresh playlists">
+            <button type="button" @onclick="RefreshPlaylists" class="glass-btn glass-btn--ghost" title="Reload playlists">
                 <i class="fas fa-sync-alt" aria-hidden="true"></i>
                 <span>Refresh</span>
             </button>
         </div>
     </div>
 
-    @if (playlists == null)
+    @if (loadFailed)
+    {
+        <ErrorState Title="Couldn't load playlists" Detail="The speaker didn't answer. Check it's running, then try again." OnRetry="RefreshPlaylists" />
+    }
+    else if (playlists == null)
     {
         <div class="glass-empty" role="status">
             <div class="glass-spinner" aria-hidden="true"></div>
             Loading playlists...
         </div>
     }
-    else if (!playlists.Any())
+    else if (playlists.Count == 0)
     {
         <div class="glass-empty">
             <i class="fas fa-list-ul" aria-hidden="true"></i>
-            <div><strong>No playlists found</strong></div>
-            <div>Create your first playlist by adding songs from the library!</div>
+            <div><strong>No playlists yet</strong></div>
+            <div>In the <a href="music">library</a>, tap + on a song, album or artist and choose “New playlist…”.</div>
         </div>
     }
     else
@@ -42,7 +46,8 @@
 </div>
 
 @code {
-    IEnumerable<Playlist>? playlists;
+    List<Playlist>? playlists;
+    bool loadFailed;
 
     protected override async Task OnInitializedAsync()
     {
@@ -53,13 +58,17 @@
     {
         try
         {
-            playlists = await svc.GetPlaylistsAsync();
-            StateHasChanged();
+            // Automatic playlists first: they change on their own, the rest are alphabetical.
+            playlists = (await svc.GetPlaylistsAsync())
+                .OrderBy(p => p.AutoKind is null)
+                .ThenBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+            loadFailed = false;
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error refreshing playlists");
-            playlists = Enumerable.Empty<Playlist>();
+            loadFailed = true;
         }
     }
 }

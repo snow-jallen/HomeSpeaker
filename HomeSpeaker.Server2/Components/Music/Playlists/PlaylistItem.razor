@@ -1,15 +1,20 @@
-@inject HomeSpeakerService svc
-@inject IJSRuntime JsRuntime
 @using HomeSpeaker.Shared
+@using HomeSpeaker.Server2.Services.Ui
+@using HomeSpeaker.Server2.Services.PlayHistory
+@using System.Globalization
+@inject HomeSpeakerService svc
+@inject ToastState Toasts
+@inject IJSRuntime JsRuntime
+@implements IAsyncDisposable
 
 <div class="glass-group">
     <div class="glass-row @(showDetails && !isEditing ? "is-active" : "")">
         @if (isEditing)
         {
-            <input @bind="editName" @onkeypress="OnKeyPress" class="glass-input" placeholder="Playlist name" aria-label="Playlist name" />
+            <input @bind="editName" @bind:event="oninput" @onkeydown="OnKeyDown" class="glass-input" placeholder="Playlist name" aria-label="@($"New name for {Playlist.Name}")" />
             <div class="glass-row-actions">
-                <button class="hs-icon-btn hs-icon-btn--filled" @onclick="SaveEdit" title="Save" aria-label="Save"><i class="fas fa-check" aria-hidden="true"></i></button>
-                <button class="hs-icon-btn hs-icon-btn--filled" @onclick="CancelEdit" title="Cancel" aria-label="Cancel"><i class="fas fa-xmark" aria-hidden="true"></i></button>
+                <button type="button" class="hs-icon-btn hs-icon-btn--filled" @onclick="SaveEdit" title="Save" aria-label="Save name"><i class="fas fa-check" aria-hidden="true"></i></button>
+                <button type="button" class="hs-icon-btn hs-icon-btn--filled" @onclick="CancelEdit" title="Cancel" aria-label="Cancel rename"><i class="fas fa-xmark" aria-hidden="true"></i></button>
             </div>
         }
         else
@@ -17,18 +22,38 @@
             <button type="button" class="glass-row-toggle" @onclick="ToggleShowDetails" aria-expanded="@(showDetails ? "true" : "false")">
                 <i class="fas @(showDetails ? "fa-chevron-down" : "fa-chevron-right") glass-row-chevron" aria-hidden="true"></i>
                 <span class="glass-row-text">
-                    <span class="glass-row-title">@Playlist.Name</span>
-                    <span class="glass-row-sub">@CountText.Songs(Playlist.Songs.Count())</span>
+                    <span class="glass-row-title">
+                        @Playlist.Name
+                        @if (isAuto)
+                        {
+                            <span class="glass-badge playlist-auto-badge" title="Built automatically from what's been played">Auto</span>
+                        }
+                    </span>
+                    <span class="glass-row-sub">@CountText.Songs(songs.Count)</span>
                 </span>
             </button>
             <div class="glass-row-actions">
                 <PlayButtonWithDropdown PlaylistName="@Playlist.Name" />
-                <button class="hs-icon-btn hs-icon-btn--filled" @onclick="StartEdit" title="Rename playlist" aria-label="Rename playlist">
-                    <i class="fas fa-pencil" aria-hidden="true"></i>
-                </button>
-                <button class="hs-icon-btn hs-icon-btn--filled" @onclick="ConfirmDelete" title="Delete playlist" aria-label="Delete playlist">
-                    <i class="fas fa-trash" aria-hidden="true"></i>
-                </button>
+                @if (!isAuto)
+                {
+                    <div class="position-relative d-inline-block" id="@menuAnchorId">
+                        <button type="button" class="hs-icon-btn hs-icon-btn--filled" @onclick="ToggleMenu" title="More"
+                                aria-label="@($"More actions for {Playlist.Name}")" aria-haspopup="menu" aria-expanded="@(showMenu ? "true" : "false")">
+                            <i class="fas fa-ellipsis" aria-hidden="true"></i>
+                        </button>
+                        @if (showMenu)
+                        {
+                            <div class="glass-menu playlist-menu" role="menu">
+                                <button type="button" class="glass-menu-item" role="menuitem" @onclick="StartEdit">
+                                    <i class="fas fa-pencil" aria-hidden="true"></i>Rename
+                                </button>
+                                <button type="button" class="glass-menu-item playlist-menu-danger" role="menuitem" @onclick="ConfirmDelete">
+                                    <i class="fas fa-trash" aria-hidden="true"></i>Delete playlist
+                                </button>
+                            </div>
+                        }
+                    </div>
+                }
             </div>
         }
     </div>
@@ -36,34 +61,45 @@
     @if (showDetails && !isEditing)
     {
         <div class="glass-group-body">
+            @if (autoRule is not null)
+            {
+                <p class="glass-hint playlist-auto-rule">@autoRule</p>
+            }
             <h3 class="glass-section-title">Songs in this playlist</h3>
-            @if (Playlist.Songs.Any())
+            @if (songs.Count > 0)
             {
                 <div class="glass-list">
-                    @foreach (var song in Playlist.Songs.Select((s, index) => new { Song = s, Index = index }))
+                    @for (var i = 0; i < songs.Count; i++)
                     {
-                        <div class="glass-row glass-row--sub @(draggedIndex == song.Index ? "dragging" : "") @(dropTargetIndex == song.Index ? "drop-target" : "")"
-                             draggable="true"
-                             @ondragstart="@(e => HandleDragStart(e, song.Index))"
-                             @ondragenter="@(e => HandleDragEnter(e, song.Index))"
+                        var index = i;
+                        var song = songs[i];
+                        <div class="glass-row glass-row--sub @(draggedIndex == index ? "dragging" : "") @(dropTargetIndex == index ? "drop-target" : "")"
+                             draggable="@(isAuto ? "false" : "true")"
+                             @ondragstart="@(() => HandleDragStart(index))"
+                             @ondragenter="@(() => HandleDragEnter(index))"
                              @ondragenter:preventDefault="true"
-                             @ondragover="@(e => HandleDragOver(e, song.Index))"
+                             @ondragover="@(e => HandleDragOver(e, index))"
                              @ondragover:preventDefault="true"
-                             @ondrop="@(e => HandleDrop(e, song.Index))"
+                             @ondrop="@(() => HandleDrop(index))"
                              @ondrop:preventDefault="true"
                              @ondragleave="HandleDragLeave"
-                             @ondragend="HandleDragEnd"
-                             style="cursor: move;">
-                            <i class="fas fa-grip-vertical glass-row-handle" aria-hidden="true"></i>
+                             @ondragend="HandleDragEnd">
+                            @if (!isAuto)
+                            {
+                                <i class="fas fa-grip-vertical glass-row-handle not-kiosk" aria-hidden="true"></i>
+                            }
                             <div class="glass-row-text">
-                                <div class="glass-row-title">@song.Song.Name</div>
-                                <div class="glass-row-sub">@song.Song.Artist - @song.Song.Album</div>
+                                <div class="glass-row-title">@song.Name</div>
+                                <div class="glass-row-sub">@subtitleFor(song)</div>
                             </div>
-                            <div class="glass-row-actions">
-                                <button class="hs-icon-btn hs-icon-btn--filled" @onclick="@(async () => await TryRemoveSong(song.Song.Path))" title="Remove from playlist" aria-label="Remove from playlist">
-                                    <i class="fas fa-minus" aria-hidden="true"></i>
-                                </button>
-                            </div>
+                            @if (!isAuto)
+                            {
+                                <div class="glass-row-actions">
+                                    <button type="button" class="hs-icon-btn hs-icon-btn--filled" @onclick="@(() => RemoveSong(song))" title="Remove from playlist" aria-label="@($"Remove {song.Name} from {Playlist.Name}")">
+                                        <i class="fas fa-minus" aria-hidden="true"></i>
+                                    </button>
+                                </div>
+                            }
                         </div>
                     }
                 </div>
@@ -76,22 +112,59 @@
     }
 </div>
 
+<ConfirmDialog @ref="dialog" />
+
 @code {
     [Parameter] public required Playlist Playlist { get; set; }
     [Parameter] public EventCallback OnPlaylistChanged { get; set; }
-    
+
+    private List<HomeSpeaker.Shared.Song> songs = [];
     private bool showDetails = false;
     private bool isEditing = false;
     private string editName = "";
-    
+    private bool showMenu;
+    private bool dismissAttached;
+    private DotNetObjectReference<PlaylistItem>? dotNetRef;
+    private ConfirmDialog? dialog;
+    private readonly string menuAnchorId = $"pm{Guid.NewGuid():N}";
+
     // Drag and drop state
     private int? draggedIndex = null;
     private int? dropTargetIndex = null;
 
+    // Automatic playlists get their songs replaced by SmartPlaylistWorker, so hand edits would be lost.
+    private bool isAuto => Playlist.AutoKind is not null;
+
+    private string? autoRule => Playlist.AutoKind switch
+    {
+        null => null,
+        SmartPlaylistRules.MostLovedKind => string.Create(CultureInfo.CurrentCulture,
+            $"Automatic: songs played to the end at least {SmartPlaylistRules.LovedMinimumPlays} times and skipped no more than {SmartPlaylistRules.MaximumSkipRate:P0} of the time. Rebuilt every few hours."),
+        SmartPlaylistRules.RediscoverKind => string.Create(CultureInfo.CurrentCulture,
+            $"Automatic: songs played at least {SmartPlaylistRules.RediscoverMinimumPlays} times that haven't been heard for {SmartPlaylistRules.RediscoverAfter.TotalDays:0} days. Rebuilt every few hours."),
+        _ => "Automatic: built from what's been played and rebuilt every few hours.",
+    };
+
+    protected override void OnParametersSet() => songs = Playlist.Songs.ToList();
+
     void ToggleShowDetails() => showDetails = !showDetails;
+
+    private static string subtitleFor(HomeSpeaker.Shared.Song song) =>
+        string.Join(" • ", new[] { song.Artist, song.Album }
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase));
+
+    void ToggleMenu() => showMenu = !showMenu;
+
+    void CloseMenu()
+    {
+        showMenu = false;
+        StateHasChanged();
+    }
 
     void StartEdit()
     {
+        showMenu = false;
         isEditing = true;
         editName = Playlist.Name;
     }
@@ -102,37 +175,23 @@
         editName = "";
     }
 
-    private async Task TryRemoveSong(string? songPath)
+    void HandleDragStart(int index)
     {
-        if (string.IsNullOrWhiteSpace(songPath))
+        if (!isAuto)
         {
-            return;
+            draggedIndex = index;
         }
-
-        await RemoveSong(songPath);
     }
 
-    // Drag and drop event handlers
-    void HandleDragStart(DragEventArgs e, int index)
-    {
-        draggedIndex = index;
-        Console.WriteLine($"Drag started for index: {index}");
-    }
-
-    void HandleDragEnter(DragEventArgs e, int index)
+    void HandleDragEnter(int index)
     {
         if (draggedIndex.HasValue && draggedIndex != index)
         {
             dropTargetIndex = index;
-            Console.WriteLine($"Drag entered index: {index}");
-            StateHasChanged();
         }
-    }    void HandleDragLeave(DragEventArgs e)
-    {
-        // Clear drop target when leaving an item
-        dropTargetIndex = null;
-        StateHasChanged();
     }
+
+    void HandleDragLeave(DragEventArgs e) => dropTargetIndex = null;
 
     void HandleDragOver(DragEventArgs e, int index)
     {
@@ -143,90 +202,62 @@
         }
     }
 
-    async Task HandleDrop(DragEventArgs e, int index)
+    async Task HandleDrop(int index)
     {
-        Console.WriteLine($"Drop event: dragged={draggedIndex}, target={index}");
-        
-        if (draggedIndex.HasValue && draggedIndex != index)
-        {
-            await ReorderSongs(draggedIndex.Value, index);
-        }
-        
+        var from = draggedIndex;
         draggedIndex = null;
         dropTargetIndex = null;
-        StateHasChanged();
+        if (from is { } fromIndex && fromIndex != index)
+        {
+            await ReorderSongs(fromIndex, index);
+        }
     }
 
     void HandleDragEnd(DragEventArgs e)
     {
-        Console.WriteLine("Drag ended");
         draggedIndex = null;
         dropTargetIndex = null;
-        StateHasChanged();
-    }    async Task ReorderSongs(int fromIndex, int toIndex)
+    }
+
+    async Task ReorderSongs(int fromIndex, int toIndex)
     {
-        try
+        if (fromIndex < 0 || fromIndex >= songs.Count || toIndex < 0 || toIndex >= songs.Count)
         {
-            Console.WriteLine($"Reordering: moving song from index {fromIndex} to {toIndex}");
-            
-            var songs = Playlist.Songs.ToList();
-            
-            // Validate indices
-            if (fromIndex < 0 || fromIndex >= songs.Count || toIndex < 0 || toIndex >= songs.Count)
-            {
-                Console.WriteLine($"Invalid indices: fromIndex={fromIndex}, toIndex={toIndex}, count={songs.Count}");
-                return;
-            }
-            
-            // Perform the reorder
-            var song = songs[fromIndex];
-            songs.RemoveAt(fromIndex);
-            songs.Insert(toIndex, song);
-            
-            // Create the new order list
-            var reorderedSongPaths = songs.Select(s => s.Path).Where(p => p != null).Select(p => p!).ToList();
-            
-            Console.WriteLine($"Calling ReorderPlaylistSongsAsync with {reorderedSongPaths.Count} songs");
-            await svc.ReorderPlaylistSongsAsync(Playlist.Name, reorderedSongPaths);
-            
-            Console.WriteLine("Successfully reordered, calling OnPlaylistChanged");
-            await OnPlaylistChanged.InvokeAsync();
+            return;
         }
-        catch (Exception ex)
+
+        var reordered = songs.ToList();
+        var song = reordered[fromIndex];
+        reordered.RemoveAt(fromIndex);
+        reordered.Insert(toIndex, song);
+        var paths = reordered.Select(s => s.Path).OfType<string>().ToList();
+
+        if (await Toasts.RunAsync(() => svc.ReorderPlaylistSongsAsync(Playlist.Name, paths), failure: "Couldn't reorder the playlist"))
         {
-            Console.WriteLine($"Error reordering songs: {ex.Message}");
-            await JsRuntime.InvokeVoidAsync("alert", $"Error reordering songs: {ex.Message}");
+            songs = reordered;
         }
-    }async Task SaveEdit()
+
+        await OnPlaylistChanged.InvokeAsync();
+    }
+
+    async Task SaveEdit()
     {
-        await JsRuntime.InvokeVoidAsync("console.log", $"SaveEdit called: editName='{editName}', Playlist.Name='{Playlist.Name}'");
-        
-        if (string.IsNullOrWhiteSpace(editName) || editName == Playlist.Name)
+        var newName = editName.Trim();
+        if (newName.Length == 0 || newName == Playlist.Name)
         {
-            await JsRuntime.InvokeVoidAsync("console.log", $"SaveEdit: Canceling edit because name is empty or unchanged");
             CancelEdit();
             return;
         }
 
-        try
+        var oldName = Playlist.Name;
+        if (await Toasts.RunAsync(() => svc.RenamePlaylistAsync(oldName, newName), $"Renamed to “{newName}”", $"Couldn't rename “{oldName}”"))
         {
-            await JsRuntime.InvokeVoidAsync("console.log", $"About to rename playlist from '{Playlist.Name}' to '{editName.Trim()}'");
-            await svc.RenamePlaylistAsync(Playlist.Name, editName.Trim());
-            await JsRuntime.InvokeVoidAsync("console.log", $"Successfully renamed playlist, now calling OnPlaylistChanged");
-            isEditing = false;
-            editName = "";
-            await OnPlaylistChanged.InvokeAsync();
-            await JsRuntime.InvokeVoidAsync("console.log", $"OnPlaylistChanged invoked successfully");
-        }
-        catch (Exception ex)
-        {
-            await JsRuntime.InvokeVoidAsync("console.error", $"Error renaming playlist: {ex.Message}");
-            await JsRuntime.InvokeVoidAsync("alert", $"Error renaming playlist: {ex.Message}");
             CancelEdit();
+            await OnPlaylistChanged.InvokeAsync();
         }
     }
 
-    async Task OnKeyPress(KeyboardEventArgs e)
+    async Task OnKeyDown(KeyboardEventArgs e)
     {
         if (e.Key == "Enter")
         {
@@ -235,33 +266,86 @@
         else if (e.Key == "Escape")
         {
             CancelEdit();
-        }    }
+        }
+    }
 
     async Task ConfirmDelete()
     {
-        bool confirmed = await JsRuntime.InvokeAsync<bool>("confirm", $"Are you sure you want to delete the playlist '{Playlist.Name}'? This action cannot be undone.");
-        if (confirmed)
+        showMenu = false;
+        if (dialog is null)
         {
-            try
-            {
-                await svc.DeletePlaylistAsync(Playlist.Name);
-                await OnPlaylistChanged.InvokeAsync();
-            }
-            catch (Exception ex)
-            {
-                await JsRuntime.InvokeVoidAsync("alert", $"Error deleting playlist: {ex.Message}");
-            }
+            return;
         }
-    }    async Task RemoveSong(string songPath)
-    {
-        try
+
+        var name = Playlist.Name;
+        var confirmed = await dialog.ConfirmAsync(
+            "Delete playlist?",
+            $"Delete the playlist “{name}” ({CountText.Songs(songs.Count)})? The songs stay in your library. This can't be undone.",
+            "Delete playlist");
+        if (confirmed && await Toasts.RunAsync(() => svc.DeletePlaylistAsync(name), $"Deleted “{name}”", $"Couldn't delete “{name}”"))
         {
-            await svc.RemoveFromPlaylistAsync(Playlist.Name, songPath);
             await OnPlaylistChanged.InvokeAsync();
         }
-        catch (Exception ex)
+    }
+
+    async Task RemoveSong(HomeSpeaker.Shared.Song song)
+    {
+        if (string.IsNullOrWhiteSpace(song.Path))
         {
-            await JsRuntime.InvokeVoidAsync("alert", $"Error removing song: {ex.Message}");
+            return;
         }
+
+        if (await Toasts.RunAsync(() => svc.RemoveFromPlaylistAsync(Playlist.Name, song.Path), $"Removed “{song.Name}”", $"Couldn't remove “{song.Name}”"))
+        {
+            await OnPlaylistChanged.InvokeAsync();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Close the ⋯ menu on a tap outside it or Escape.
+        if (showMenu && !dismissAttached)
+        {
+            dismissAttached = true;
+            dotNetRef ??= DotNetObjectReference.Create(this);
+            try
+            {
+                await JsRuntime.InvokeVoidAsync("menuDismiss.attach", menuAnchorId, dotNetRef);
+            }
+            catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException)
+            {
+                dismissAttached = false;
+            }
+        }
+        else if (!showMenu && dismissAttached)
+        {
+            await detachDismissAsync();
+        }
+    }
+
+    [JSInvokable]
+    public Task CloseFromOutside() => InvokeAsync(CloseMenu);
+
+    private async Task detachDismissAsync()
+    {
+        dismissAttached = false;
+        try
+        {
+            await JsRuntime.InvokeVoidAsync("menuDismiss.detach", menuAnchorId);
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException)
+        {
+            // Circuit is gone: the listener went with the page.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (dismissAttached)
+        {
+            await detachDismissAsync();
+        }
+
+        dotNetRef?.Dispose();
     }
 }
