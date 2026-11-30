@@ -69,6 +69,9 @@
 .squad/log/** merge=union
 .squad/orchestration-log/** merge=union
 
+# Shell scripts run under bash/sh on Linux and macOS, where a CR breaks them: always LF, on every OS.
+*.sh text eol=lf
+
 # HomeSpeaker installer: must stay LF (run on Linux)
 install/*.sh text eol=lf
 install/*.service text eol=lf

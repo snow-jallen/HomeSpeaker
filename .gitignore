@@ -348,11 +348,15 @@ healthchecksdb
 /HomeSpeaker.Server2/HomeSpeaker.db-shm
 /HomeSpeaker.Server2/HomeSpeaker.db-wal
 
-# Environment files with secrets
+# Environment files with secrets (the *.env.example templates stay tracked)
 .env
 .env.local
 .env.production
+homespeaker.env
 homespeaker-secrets.env
+homespeaker*.env
+# ASP.NET data-protection keys (certificates, *.pfx, are ignored in the Visual Studio section above)
+.keys/
 # Squad: ignore runtime state (logs, inbox, sessions)
 .squad/orchestration-log/
 .squad/log/
