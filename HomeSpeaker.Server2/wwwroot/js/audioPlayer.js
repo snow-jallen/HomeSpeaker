@@ -2,6 +2,7 @@
 let audioElement = null;
 let dotNetHelper = null;
 let currentSong = null;
+let lastTimeUpdate = 0;
 
 export function initialize(dotNetReference) {
     dotNetHelper = dotNetReference;
@@ -15,7 +16,12 @@ export function initialize(dotNetReference) {
             notifyStatusChanged();
         });
         
+        // timeupdate fires about four times a second; once a second is plenty for a progress bar,
+        // and each notification is a SignalR round trip and a re-render.
         audioElement.addEventListener('timeupdate', () => {
+            const now = Date.now();
+            if (now - lastTimeUpdate < 1000) return;
+            lastTimeUpdate = now;
             notifyStatusChanged();
         });
         
@@ -161,23 +167,6 @@ function notifyStatusChanged() {
                 });
         } catch (error) {
             console.error('Error getting status or calling OnStatusChanged:', error);
-        }
-    }
-}
-
-// Enable audio context on user interaction (required by some browsers)
-document.addEventListener('click', enableAudioContext, { once: true });
-document.addEventListener('keydown', enableAudioContext, { once: true });
-
-function enableAudioContext() {
-    if (window.AudioContext || window.webkitAudioContext) {
-        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-        const audioContext = new AudioContextClass();
-        
-        if (audioContext.state === 'suspended') {
-            audioContext.resume().then(() => {
-                console.log('AudioContext resumed');
-            });
         }
     }
 }

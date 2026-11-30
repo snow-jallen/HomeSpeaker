@@ -15,8 +15,6 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-using Microsoft.Fast.Components.FluentUI;
-using MudBlazor.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -49,7 +47,9 @@ builder.Services.AddResponseCompression(o => o.EnableForHttps = true);
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents(options =>
     {
-        options.DisconnectedCircuitRetentionPeriod = TimeSpan.FromHours(4);
+        // A disconnected circuit keeps its components (and their timers) alive until this passes. The kiosk
+        // reconnects within seconds, and the circuit watchdog reloads it otherwise, so a few minutes is plenty.
+        options.DisconnectedCircuitRetentionPeriod = TimeSpan.FromMinutes(3);
     });
 builder.Services.AddScoped(sp =>
 {
@@ -258,17 +258,18 @@ builder.Services.AddHealthChecks()
 
 // Add browser-specific services for Blazor components
 builder.Services.AddSingleton<HomeSpeaker.Server2.Services.PlayerStateService>();
+// One poller feeds PlayerStateService for every circuit (instead of a timer per circuit).
+builder.Services.AddSingleton<HomeSpeaker.Server2.Services.PlayerStatePoller>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<HomeSpeaker.Server2.Services.PlayerStatePoller>());
 builder.Services.AddScoped<HomeSpeaker.Server2.Services.Dashboard.DashboardState>();
+// Pauses each circuit's dashboard timers while its browser is disconnected.
+builder.Services.AddScoped<Microsoft.AspNetCore.Components.Server.Circuits.CircuitHandler, HomeSpeaker.Server2.Services.Dashboard.DashboardCircuitHandler>();
 builder.Services.AddSingleton<HomeSpeaker.Server2.Services.Home.IHomeControl, HomeSpeaker.Server2.Services.Home.NullHomeControl>();
 builder.Services.AddScoped<HomeSpeaker.Server2.Services.IBrowserAudioService, HomeSpeaker.Server2.Services.BrowserAudioService>();
 builder.Services.AddScoped<HomeSpeaker.Server2.Services.ILocalQueueService, HomeSpeaker.Server2.Services.LocalQueueService>();
 builder.Services.AddScoped<HomeSpeaker.Server2.Services.IPlaybackModeService, HomeSpeaker.Server2.Services.PlaybackModeService>();
 builder.Services.AddScoped<HomeSpeaker.Server2.Services.ImagePickerService>();
 builder.Services.AddScoped<HomeSpeaker.Server2.Services.YouTubeStateService>();
-
-// Add FluentUI and MudBlazor
-builder.Services.AddFluentUIComponents();
-builder.Services.AddMudServices();
 
 var app = builder.Build();
 
@@ -314,7 +315,8 @@ app.Use(async (context, next) =>
     context.Response.Headers.ContentSecurityPolicy = "frame-ancestors 'self'";
     await next(context);
 });
-app.UseStaticFiles();
+// wwwroot is served by MapStaticAssets below (compressed, ETagged, fingerprinted URLs cached for a year).
+// Only the station favicons uploaded at runtime live outside it.
 
 // Serve favicons from the media folder (writable volume) at /favicons
 var faviconsPath = Path.GetFullPath(Path.Combine(app.Configuration[ConfigKeys.MediaFolder] ?? "/music", "favicons"));

@@ -1,0 +1,41 @@
+/* Manrope (latin subset), self-hosted so the kiosk draws its text without the internet.
+   From @fontsource/manrope 5.1.1, SIL Open Font License 1.1 (MANROPE-LICENSE.txt). */
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url(manrope-latin-400-normal.woff2) format('woff2');
+}
+
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url(manrope-latin-500-normal.woff2) format('woff2');
+}
+
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url(manrope-latin-600-normal.woff2) format('woff2');
+}
+
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url(manrope-latin-700-normal.woff2) format('woff2');
+}
+
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url(manrope-latin-800-normal.woff2) format('woff2');
+}

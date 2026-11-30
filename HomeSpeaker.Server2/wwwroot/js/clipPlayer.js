@@ -80,24 +80,26 @@ window.clipPlayer = (function () {
         dotNetRef = ref;
         keyHandler = (e) => {
             const target = e.target;
-            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
             if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
             let key = null;
             if (e.key === ' ') key = 'play';
             else if (e.key === 'y' || e.key === 'Y') key = 'approve';
             else if (e.key === 'n' || e.key === 'N') key = 'reject';
             else if (e.key === 'u' || e.key === 'U') key = 'undo';
-            else if (e.key === 'ArrowRight') { jump(); e.preventDefault(); return; }
+            else if (e.key === 'ArrowRight') { jump(); e.preventDefault(); e.stopImmediatePropagation(); return; }
             if (!key) return;
             e.preventDefault();
+            // The page's shortcut, not the global one (keyboard.js): stop it here, in the capture phase.
+            e.stopImmediatePropagation();
             dotNetRef.invokeMethodAsync('OnShortcut', key).catch(() => { });
         };
-        document.addEventListener('keydown', keyHandler);
+        document.addEventListener('keydown', keyHandler, true);
     }
 
     function detach() {
         stop();
-        if (keyHandler) document.removeEventListener('keydown', keyHandler);
+        if (keyHandler) document.removeEventListener('keydown', keyHandler, true);
         keyHandler = null;
         dotNetRef = null;
     }

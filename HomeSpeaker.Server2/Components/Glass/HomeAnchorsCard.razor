@@ -42,7 +42,7 @@
     private readonly HashSet<string> busy = new(StringComparer.Ordinal);
     private string? error;
 
-    protected override void OnInitialized() => Dashboard.Changed += onChanged;
+    protected override void OnInitialized() => Dashboard.HealthChanged += onChanged;
 
     private async Task ToggleAsync(AnchorDto anchor, AnchorCellDto? cell)
     {
@@ -64,5 +64,5 @@
 
     private void onChanged() => _ = InvokeAsync(StateHasChanged);
 
-    public void Dispose() => Dashboard.Changed -= onChanged;
+    public void Dispose() => Dashboard.HealthChanged -= onChanged;
 }

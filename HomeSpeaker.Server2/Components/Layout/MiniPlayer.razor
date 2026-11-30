@@ -1,0 +1,105 @@
+@inject DashboardState Dashboard
+@inject HomeSpeakerService Speaker
+@inject HomeSpeaker.Server2.Services.Ui.ToastState Toasts
+@implements IDisposable
+@* The shell's now-playing strip on pages without their own player (everything but Home and Queue). After a stop
+   it stays as "Stopped" with a Play button, until resumed or closed, so it works like play/pause. *@
+
+@if (shown is { } np)
+{
+    <div class="hs-mini glass @(playing is null ? "is-stopped" : "")" role="region" aria-label="Now playing">
+        <a class="hs-mini-info" href="queue" title="Open the queue">
+            @if (np.SongId is { } songId)
+            {
+                <span class="hs-mini-art" style="background-image:url('/api/homespeaker/songs/@songId/art')" aria-hidden="true"></span>
+            }
+            else
+            {
+                <StationArt Name="@np.Station" ImageUrl="@Dashboard.StationImageUrl" Class="hs-mini-art" />
+            }
+            <span class="hs-mini-text">
+                <span class="hs-mini-title">@np.Title</span>
+                <span class="hs-mini-sub">@(playing is null ? "Stopped" : np.Subtitle)</span>
+            </span>
+        </a>
+        @if (playing is not null)
+        {
+            <button type="button" class="hs-mini-btn" aria-label="Stop" title="Stop" disabled="@busy" @onclick="StopAsync">
+                <i class="fas fa-stop" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="hs-mini-btn" aria-label="Next" title="Next" disabled="@busy" @onclick="NextAsync">
+                <i class="fas fa-forward" aria-hidden="true"></i>
+            </button>
+        }
+        else
+        {
+            <button type="button" class="hs-mini-btn" aria-label="Play" title="Play" disabled="@busy" @onclick="ResumeAsync">
+                <i class="fas fa-play" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="hs-mini-btn" aria-label="Close" title="Close" @onclick="Dismiss">
+                <i class="fas fa-xmark" aria-hidden="true"></i>
+            </button>
+        }
+    </div>
+}
+
+@code {
+    private bool busy;
+    private NowPlayingInfo? lastPlaying;
+
+    private NowPlayingInfo? playing => NowPlayingInfo.From(Dashboard.Status);
+
+    private NowPlayingInfo? shown => playing ?? lastPlaying;
+
+    protected override void OnInitialized() => Dashboard.PlayerChanged += onChanged;
+
+    protected override void OnParametersSet() => remember();
+
+    private void onChanged() => _ = InvokeAsync(() =>
+    {
+        remember();
+        StateHasChanged();
+    });
+
+    private void remember()
+    {
+        if (playing is { } now)
+        {
+            lastPlaying = now;
+        }
+    }
+
+    private Task StopAsync() => runAsync(() => Speaker.StopPlayingAsync(), "Couldn't stop");
+
+    private Task NextAsync() => runAsync(() => Speaker.SkipToNextAsync(), "Couldn't skip");
+
+    private Task ResumeAsync() => runAsync(async () =>
+    {
+        if (!await Speaker.ResumePlayAsync())
+        {
+            lastPlaying = null;
+            Toasts.Show("Nothing to resume");
+        }
+    }, "Couldn't resume");
+
+    private void Dismiss() => lastPlaying = null;
+
+    private async Task runAsync(Func<Task> action, string failure)
+    {
+        busy = true;
+        try
+        {
+            await Toasts.RunAsync(async () =>
+            {
+                await action();
+                await Dashboard.RefreshStatusAsync();
+            }, failure: failure);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    public void Dispose() => Dashboard.PlayerChanged -= onChanged;
+}

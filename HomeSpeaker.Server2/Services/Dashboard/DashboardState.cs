@@ -10,29 +10,36 @@ using SharedPlayerStatus = HomeSpeaker.Shared.PlayerStatus;
 namespace HomeSpeaker.Server2.Services.Dashboard;
 
 /// <summary>
-/// One per Blazor circuit: the live data behind the ambient overlay, the night clock and the Home page,
-/// so they share one set of timers instead of each polling on its own.
+/// One per Blazor circuit: the live data behind the ambient overlay, the night clock, the mini player and the Home
+/// page, so they share one set of timers instead of each polling on its own. Player status comes from the singleton
+/// <see cref="PlayerStateService"/> (kept fresh by the one <see cref="PlayerStatePoller"/>), so a circuit only
+/// listens; its own timer is for health data (glucose, climate, forecast, anchors).
+/// <see cref="DashboardCircuitHandler"/> pauses it while the browser is disconnected.
 /// </summary>
 public sealed class DashboardState : IDisposable
 {
-    private static readonly TimeSpan statusInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan healthInterval = TimeSpan.FromSeconds(60);
 
     private readonly HomeSpeakerService homeSpeaker;
     private readonly PlayerStateService playerState;
+    private readonly PlayerStatePoller? poller;
     private readonly IBloodSugarService bloodSugarService;
     private readonly ITemperatureService temperatureService;
     private readonly IForecastService forecastService;
     private readonly PhotoLibrary photoLibrary;
     private readonly IServiceScopeFactory scopeFactory;
     private readonly AnchorChangeNotifier anchorChanges;
+    private readonly TimeProvider timeProvider;
     private readonly ILogger<DashboardState> logger;
-    private readonly SemaphoreSlim statusGate = new(1, 1);
+    private readonly CancellationTokenSource lifetime = new();
     private readonly Lock lifecycleGate = new();
-    private Timer? statusTimer;
+    private int healthRefreshing;
     private Timer? healthTimer;
     private bool started;
+    private bool listening;
+    private volatile bool paused;
     private volatile bool disposed;
+    private long lastHealthRefreshTicks = DateTimeOffset.MinValue.UtcTicks;
     private volatile StationImage? stationImage;
     private volatile AnchorBoardDto? anchorBoard;
 
@@ -48,16 +55,20 @@ public sealed class DashboardState : IDisposable
         PhotoLibrary photoLibrary,
         IServiceScopeFactory scopeFactory,
         AnchorChangeNotifier anchorChanges,
-        ILogger<DashboardState> logger)
+        ILogger<DashboardState> logger,
+        TimeProvider timeProvider,
+        PlayerStatePoller? poller = null)
     {
         this.homeSpeaker = homeSpeaker;
         this.playerState = playerState;
+        this.poller = poller;
         this.bloodSugarService = bloodSugarService;
         this.temperatureService = temperatureService;
         this.forecastService = forecastService;
         this.photoLibrary = photoLibrary;
         this.scopeFactory = scopeFactory;
         this.anchorChanges = anchorChanges;
+        this.timeProvider = timeProvider;
         this.logger = logger;
         BloodSugarEnabled = FeatureFlags.BloodSugarEnabled(configuration);
         TemperatureEnabled = FeatureFlags.TemperatureEnabled(configuration);
@@ -69,12 +80,20 @@ public sealed class DashboardState : IDisposable
     /// <summary>The unit temperatures are shown in (readings themselves are Fahrenheit).</summary>
     public TemperatureUnit TemperatureUnit { get; }
 
+    /// <summary>Anything changed: the player or the health data. Components that show only one of them should use
+    /// <see cref="PlayerChanged"/> or <see cref="HealthChanged"/> so they don't re-render for the other.</summary>
     public event Action? Changed;
+
+    /// <summary>The player's status, repeat mode, volume, queue or station art changed.</summary>
+    public event Action? PlayerChanged;
+
+    /// <summary>Glucose, climate, forecast or anchors were refreshed.</summary>
+    public event Action? HealthChanged;
 
     public SharedPlayerStatus? Status => playerState.Status;
     public bool RepeatMode => playerState.RepeatMode;
     public int Volume => playerState.Volume;
-    public SongViewModel? UpNext { get; private set; }
+    public SongViewModel? UpNext => playerState.UpNext;
 
     /// <summary>
     /// The playing station's uploaded art, or null when nothing matches (the UI then generates a tile). It is only
@@ -100,12 +119,15 @@ public sealed class DashboardState : IDisposable
     public bool PhotosEnabled => photoLibrary.Count > 0;
     public GlucoseTone GlucoseTone => GlucoseToneMap.From(BloodSugar?.CurrentReading?.Sgv);
 
+    /// <summary>True while the browser is disconnected (see <see cref="Pause"/>).</summary>
+    public bool IsPaused => paused;
+
     public async Task StartAsync()
     {
         bool alreadyStarted;
         lock (lifecycleGate)
         {
-            if (disposed && !started)
+            if (disposed)
             {
                 return;
             }
@@ -114,10 +136,11 @@ public sealed class DashboardState : IDisposable
             if (!started)
             {
                 started = true;
-                homeSpeaker.StatusChanged += onPlayerEvent;
-                homeSpeaker.QueueChanged += onQueueChanged;
-                playerState.StateChanged += onPlayerStateChanged;
                 anchorChanges.Changed += onAnchorsChanged;
+                if (!paused)
+                {
+                    startListeningLocked();
+                }
             }
         }
 
@@ -126,7 +149,7 @@ public sealed class DashboardState : IDisposable
             // A page visited later in the same circuit: anchors may have just been ticked off elsewhere, so
             // refresh them now rather than waiting for the next health tick. The timers are already running.
             await refreshAnchorsAsync();
-            raiseChanged("anchor refresh");
+            raiseHealthChanged("anchor refresh");
             return;
         }
 
@@ -141,53 +164,93 @@ public sealed class DashboardState : IDisposable
                 return;
             }
 
-            statusTimer = new Timer(state => _ = RefreshStatusAsync(), null, statusInterval, statusInterval);
-            healthTimer = new Timer(state => _ = refreshHealthAsync(), null, healthInterval, healthInterval);
+            var period = paused ? Timeout.InfiniteTimeSpan : healthInterval;
+            healthTimer = new Timer(state => _ = refreshHealthAsync(), null, period, period);
         }
     }
 
-    public async Task RefreshStatusAsync()
+    /// <summary>The browser lost its connection: stop the timer and stop listening, so a waiting circuit costs nothing.</summary>
+    public void Pause()
     {
-        try
+        lock (lifecycleGate)
         {
-            if (disposed || !await statusGate.WaitAsync(0))
+            if (disposed || paused)
             {
                 return;
             }
+
+            paused = true;
+            healthTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            stopListeningLocked();
         }
-        catch (ObjectDisposedException)
+    }
+
+    /// <summary>The browser is back: listen again, and catch up on anything that changed meanwhile.</summary>
+    public async Task ResumeAsync()
+    {
+        bool catchUpHealth;
+        lock (lifecycleGate)
+        {
+            if (disposed || !paused)
+            {
+                return;
+            }
+
+            paused = false;
+            if (!started)
+            {
+                return;
+            }
+
+            startListeningLocked();
+            var sinceHealth = timeProvider.GetUtcNow() - new DateTimeOffset(Interlocked.Read(ref lastHealthRefreshTicks), TimeSpan.Zero);
+            catchUpHealth = sinceHealth >= healthInterval;
+            healthTimer?.Change(catchUpHealth ? healthInterval : healthInterval - sinceHealth, healthInterval);
+        }
+
+        await RefreshStatusAsync();
+        raisePlayerChanged();
+        if (catchUpHealth)
+        {
+            await refreshHealthAsync();
+        }
+    }
+
+    /// <summary>Re-reads the player now (e.g. right after this page changed something) and publishes any change.</summary>
+    public async Task RefreshStatusAsync()
+    {
+        if (disposed)
         {
             return;
         }
 
         try
         {
-            var status = await homeSpeaker.GetStatusAsync();
-            var repeat = await homeSpeaker.GetRepeatModeAsync();
-            UpNext = (await homeSpeaker.GetPlayQueueAsync()).FirstOrDefault();
-            // Resolve the art before publishing the status, so the card gets both in the same update.
-            stationImage = await resolveStationImageAsync(status);
-            playerState.UpdateStatus(status);
-            playerState.UpdateRepeatMode(repeat);
-            playerState.UpdateVolume(status.Volume);
+            if (poller is not null)
+            {
+                await poller.RefreshAsync(lifetime.Token);
+            }
+            else
+            {
+                // No poller registered (a host without the hosted services): read the player directly.
+                var status = await homeSpeaker.GetStatusAsync();
+                playerState.UpdateStatus(status);
+                playerState.UpdateRepeatMode(await homeSpeaker.GetRepeatModeAsync());
+                playerState.UpdateVolume(status.Volume);
+            }
+
+            if (!disposed && !string.Equals(stationImage?.Key, StationKey(Status), StringComparison.Ordinal))
+            {
+                await resolveForCurrentStatusAsync();
+            }
+        }
+        catch (Exception ex) when (disposed)
+        {
+            logger.LogDebug(ex, "Dashboard status refresh abandoned: the circuit ended");
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Dashboard status refresh failed");
-        }
-        finally
-        {
-            if (!disposed)
-            {
-                try
-                {
-                    statusGate.Release();
-                }
-                catch (ObjectDisposedException)
-                {
-                    // Disposed between the check and the release.
-                }
-            }
         }
     }
 
@@ -195,42 +258,93 @@ public sealed class DashboardState : IDisposable
     {
         lock (lifecycleGate)
         {
+            if (disposed)
+            {
+                return;
+            }
+
             disposed = true;
-            homeSpeaker.StatusChanged -= onPlayerEvent;
-            homeSpeaker.QueueChanged -= onQueueChanged;
-            playerState.StateChanged -= onPlayerStateChanged;
+            stopListeningLocked();
             anchorChanges.Changed -= onAnchorsChanged;
-            statusTimer?.Dispose();
             healthTimer?.Dispose();
-            statusGate.Dispose();
+            healthTimer = null;
+        }
+
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+
+    private void startListeningLocked()
+    {
+        if (listening)
+        {
+            return;
+        }
+
+        listening = true;
+        playerState.StateChanged += onPlayerStateChanged;
+        playerState.QueueChanged += onQueueChanged;
+        poller?.RequestRefresh();
+    }
+
+    private void stopListeningLocked()
+    {
+        if (!listening)
+        {
+            return;
+        }
+
+        listening = false;
+        playerState.StateChanged -= onPlayerStateChanged;
+        playerState.QueueChanged -= onQueueChanged;
+    }
+
+    private CancellationToken lifetimeToken()
+    {
+        try
+        {
+            return lifetime.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            return new CancellationToken(canceled: true);
         }
     }
 
     private async Task refreshHealthAsync()
     {
-        if (disposed)
+        // Single flight: a hung Govee or Nightscout call must not stack another refresh every minute.
+        if (disposed || paused || Interlocked.CompareExchange(ref healthRefreshing, 1, 0) != 0)
         {
             return;
         }
 
-        if (BloodSugarEnabled)
+        try
         {
-            BloodSugar = await tryGetAsync(() => bloodSugarService.GetBloodSugarStatusAsync(), "blood sugar") ?? BloodSugar;
-        }
+            var token = lifetimeToken();
+            if (BloodSugarEnabled)
+            {
+                BloodSugar = await tryGetAsync(() => bloodSugarService.GetBloodSugarStatusAsync(token), "blood sugar") ?? BloodSugar;
+            }
 
-        if (TemperatureEnabled)
+            if (TemperatureEnabled)
+            {
+                Temperature = await tryGetAsync(() => temperatureService.GetTemperatureStatusAsync(token), "temperature") ?? Temperature;
+            }
+
+            if (ForecastEnabled)
+            {
+                Forecast = ForecastMerge.Latest(Forecast, await tryGetAsync(() => forecastService.GetForecastStatusAsync(token), "forecast"));
+            }
+
+            await refreshAnchorsAsync();
+            Interlocked.Exchange(ref lastHealthRefreshTicks, timeProvider.GetUtcNow().UtcTicks);
+            raiseHealthChanged("health refresh");
+        }
+        finally
         {
-            Temperature = await tryGetAsync(() => temperatureService.GetTemperatureStatusAsync(), "temperature") ?? Temperature;
+            Volatile.Write(ref healthRefreshing, 0);
         }
-
-        if (ForecastEnabled)
-        {
-            Forecast = ForecastMerge.Latest(Forecast, await tryGetAsync(() => forecastService.GetForecastStatusAsync(), "forecast"));
-        }
-
-        await refreshAnchorsAsync();
-
-        raiseChanged("health refresh");
     }
 
     private async Task refreshAnchorsAsync()
@@ -245,7 +359,7 @@ public sealed class DashboardState : IDisposable
         var board = await tryGetAsync(async () =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
-            return await scope.ServiceProvider.GetRequiredService<IAnchorStore>().GetBoardAsync();
+            return await scope.ServiceProvider.GetRequiredService<IAnchorStore>().GetBoardAsync(cancellationToken: lifetimeToken());
         }, "anchors");
         if (board is not null)
         {
@@ -257,13 +371,14 @@ public sealed class DashboardState : IDisposable
     /// <summary>Marks one of today's anchors done or not done, then refreshes the anchors so every card shows the change.</summary>
     public async Task<AnchorResult> SetAnchorDoneAsync(AnchorDto anchor, bool done)
     {
+        ArgumentNullException.ThrowIfNull(anchor);
         AnchorResult result;
         try
         {
             // Its own scope, like refreshAnchorsAsync, so it never shares the page's DbContext.
             await using var scope = scopeFactory.CreateAsyncScope();
             result = await scope.ServiceProvider.GetRequiredService<IAnchorStore>()
-                .SetDoneAsync(anchor.Id, AnchorsToday, new AnchorLogRequest(done, DateTimeOffset.UtcNow));
+                .SetDoneAsync(anchor.Id, AnchorsToday, new AnchorLogRequest(done, DateTimeOffset.UtcNow), lifetimeToken());
         }
         catch (Exception ex) when (ex is AnchorSourceUnavailableException or HttpRequestException or TaskCanceledException
             or Microsoft.EntityFrameworkCore.DbUpdateException or System.Data.Common.DbException or InvalidOperationException)
@@ -274,7 +389,7 @@ public sealed class DashboardState : IDisposable
         }
 
         await refreshAnchorsAsync();
-        raiseChanged("anchor toggled");
+        raiseHealthChanged("anchor toggled");
         return result;
     }
 
@@ -282,31 +397,61 @@ public sealed class DashboardState : IDisposable
 
     private async Task refreshAnchorsAfterChangeAsync()
     {
+        if (paused)
+        {
+            return;
+        }
+
         await refreshAnchorsAsync();
-        raiseChanged("anchors changed");
+        raiseHealthChanged("anchors changed");
     }
 
-    private void raiseChanged(string after)
+    private void raiseHealthChanged(string after)
     {
-        if (!disposed)
+        raise(HealthChanged, after);
+        raise(Changed, after);
+    }
+
+    private void raisePlayerChanged()
+    {
+        raise(PlayerChanged, "player change");
+        raise(Changed, "player change");
+    }
+
+    private void raise(Action? handlers, string after)
+    {
+        if (disposed || handlers is null)
         {
-            try
-            {
-                Changed?.Invoke();
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Dashboard Changed subscriber threw after {After}", after);
-            }
+            return;
+        }
+
+        try
+        {
+            handlers();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Dashboard subscriber threw after {After}", after);
         }
     }
 
     private async Task<T?> tryGetAsync<T>(Func<Task<T>> fetch, string what)
         where T : class
     {
+        if (disposed)
+        {
+            return null;
+        }
+
         try
         {
             return await fetch();
+        }
+        catch (Exception ex) when (disposed)
+        {
+            // The circuit's scope went away mid-call (an ObjectDisposedException from a scoped service): not news.
+            logger.LogDebug(ex, "Dashboard {What} refresh abandoned: the circuit ended", what);
+            return null;
         }
         catch (Exception ex)
         {
@@ -315,9 +460,7 @@ public sealed class DashboardState : IDisposable
         }
     }
 
-    private void onPlayerEvent(string message) => _ = RefreshStatusAsync();
-
-    private void onQueueChanged(object? sender, EventArgs e) => _ = RefreshStatusAsync();
+    private void onQueueChanged() => raisePlayerChanged();
 
     private void onPlayerStateChanged()
     {
@@ -333,7 +476,7 @@ public sealed class DashboardState : IDisposable
             _ = resolveForCurrentStatusAsync();
         }
 
-        Changed?.Invoke();
+        raisePlayerChanged();
     }
 
     private async Task resolveForCurrentStatusAsync()
@@ -347,8 +490,16 @@ public sealed class DashboardState : IDisposable
                 return;
             }
 
+            var changed = !Equals(stationImage, resolved);
             stationImage = resolved;
-            Changed?.Invoke();
+            if (changed)
+            {
+                raisePlayerChanged();
+            }
+        }
+        catch (Exception ex) when (disposed)
+        {
+            logger.LogDebug(ex, "Dashboard station image refresh abandoned: the circuit ended");
         }
         catch (Exception ex)
         {

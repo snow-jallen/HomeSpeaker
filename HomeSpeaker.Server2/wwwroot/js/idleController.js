@@ -12,6 +12,16 @@ window.idleController = (function () {
         document.body.dataset.kiosk = isTouchscreenSize ? 'true' : 'false';
     }
 
+    // Pinch-zoom stays available everywhere except the kiosk touchscreen, where a stray two-finger touch
+    // would otherwise leave the page zoomed with no way back. (App.razor already renders this for a kiosk
+    // the server recognised; this covers data-kiosk="auto".)
+    if (document.body && document.body.dataset.kiosk === 'true') {
+        const viewport = document.querySelector('meta[name="viewport"]');
+        if (viewport && viewport.content.indexOf('user-scalable') < 0) {
+            viewport.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+        }
+    }
+
     const nightIdleMs = 60000;
     let mode = 'active';
     let quiet = false;
@@ -40,6 +50,13 @@ window.idleController = (function () {
         swallowTimer = null;
     }
 
+    // While a screensaver or the app menu covers it, the app underneath is out of reach: no focus, no screen reader.
+    const shellBlockers = new Set();
+    function applyInert() {
+        const shell = document.querySelector('.hs-shell');
+        if (shell) shell.inert = mode !== 'active' || shellBlockers.size > 0;
+    }
+
     function setMode(next) {
         if (next === mode) return;
         mode = next;
@@ -51,6 +68,7 @@ window.idleController = (function () {
         const root = document.documentElement;
         root.classList.toggle('hs-mode-ambient', mode === 'ambient');
         root.classList.toggle('hs-mode-night', mode === 'night');
+        applyInert();
         // A modal <dialog> sits in the top layer above the ambient and night layers, so close any that are open.
         // Each dialog's close event lets its Blazor component reset its own state.
         // Blazor's reconnect modal is also a <dialog>; leave it open so a dropped connection still shows.
@@ -73,8 +91,8 @@ window.idleController = (function () {
         clearTimeout(timer);
         if (!ambientEnabled() || document.hidden) return;
         timer = setTimeout(function () {
-            // NoTopLayout pages (/nightscout, /aspire) have no ambient or night layers. The kiosk goes home so it
-            // can dim; any other browser stays on the page its user chose.
+            // A page without the ambient and night layers (none today: every page uses MainLayout). The kiosk
+            // goes home so it can dim; any other browser stays on the page its user chose.
             if (!document.querySelector('.hs-ambient')) {
                 if (isKiosk()) location.href = '/';
                 return;
@@ -185,6 +203,11 @@ window.idleController = (function () {
             setMode(requested === 'night' ? 'night' : 'ambient');
         },
         mode: function () { return mode; },
+        // Something modal (the app menu) covers the shell: make it inert until unblocked.
+        blockShell: function (key, blocked) {
+            if (blocked) shellBlockers.add(key); else shellBlockers.delete(key);
+            applyInert();
+        },
         isKiosk: isKiosk,
         ambientEnabled: ambientEnabled,
         onModeChange: function (callback) { listeners.push(callback); },

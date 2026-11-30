@@ -166,7 +166,7 @@ public sealed partial class AdminEndpointTests
     [InlineData("/anchors")]
     [InlineData("/anchors/people")]
     [InlineData("/anchors/1/edit")]
-    [InlineData("/aspire")]
+    [InlineData("/music")]
     public async Task OpenPage_WithPinAndNoCookie_IsNotRedirected(string path)
     {
         using var factory = withPin();

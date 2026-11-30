@@ -179,4 +179,23 @@ public sealed class GlucoseCardTests
 
         Assert.Equal(oldestFirst.Paths, newestFirst.Paths);
     }
+
+    [Fact]
+    public void Card_ChartIsTheSameForRendersSecondsApart()
+    {
+        var readings = status(reading(126, 3), reading(120, 8), reading(118, 13));
+
+        var first = GlucoseCard.From(readings, now.AddSeconds(5))!;
+        var later = GlucoseCard.From(readings, now.AddSeconds(50))!;
+
+        Assert.Equal(first.Chart!.Paths, later.Chart!.Paths);
+    }
+
+    [Fact]
+    public void WindowEnd_RoundsUpToTheNextFiveMinutes()
+    {
+        Assert.Equal(now, GlucoseChart.WindowEnd(now));
+        Assert.Equal(now.AddMinutes(5), GlucoseChart.WindowEnd(now.AddSeconds(1)));
+        Assert.Equal(DateTimeKind.Utc, GlucoseChart.WindowEnd(now.AddSeconds(1)).Kind);
+    }
 }

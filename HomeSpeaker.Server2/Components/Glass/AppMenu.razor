@@ -1,53 +1,137 @@
 @inject IConfiguration Config
+@inject IJSRuntime JS
+@inject ILogger<AppMenu> Logger
+@implements IAsyncDisposable
 
 @if (Open)
 {
     <div class="hs-menu-scrim" @onclick="OnClose">
-        <nav class="hs-menu glass" aria-label="All pages" @onclick:stopPropagation="true">
-            @foreach (var item in visibleItems)
+        <nav id="@PanelId" class="hs-menu glass" aria-label="All pages" @onclick:stopPropagation="true">
+            @foreach (var group in visibleSections)
             {
-                <NavLink href="@item.Href" Match="@(item.Href.Length == 0 ? NavLinkMatch.All : NavLinkMatch.Prefix)">
-                    <i class="@item.Icon" aria-hidden="true"></i><span>@item.Label</span>
-                </NavLink>
+                <section class="hs-menu-section @(group.IsAdmin ? "hs-menu-section--admin" : "")" aria-labelledby="hs-menu-@group.Key">
+                    <h2 class="hs-menu-heading" id="hs-menu-@group.Key">
+                        @group.Title
+                        @if (group.IsAdmin)
+                        {
+                            <span class="hs-menu-badge" title="Asks for the admin PIN when one is set"><i class="fas fa-lock" aria-hidden="true"></i> PIN</span>
+                        }
+                    </h2>
+                    @foreach (var item in group.Items)
+                    {
+                        <NavLink href="@item.Href" Match="@(item.Href.Length == 0 ? NavLinkMatch.All : NavLinkMatch.Prefix)">
+                            <i class="@item.Icon" aria-hidden="true"></i><span>@item.Label</span>
+                        </NavLink>
+                    }
+                </section>
             }
         </nav>
     </div>
 }
 
 @code {
+    /// <summary>The id of the button that opens the menu; focus returns to it on close.</summary>
+    public const string ToggleId = "hs-menu-toggle";
+
+    /// <summary>The id of the open menu panel (for aria-controls).</summary>
+    public const string PanelId = "hs-app-menu";
+
     [Parameter] public bool Open { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
 
+    private DotNetObjectReference<AppMenu>? dotNetRef;
+    private bool panelAttached;
+
     private sealed record MenuItem(string Label, string Href, string Icon);
 
-    private IEnumerable<MenuItem> visibleItems => items.Where(isVisible);
+    private sealed record MenuSection(string Key, string Title, bool IsAdmin, IReadOnlyList<MenuItem> Items);
+
+    private IEnumerable<MenuSection> visibleSections => sections
+        .Select(s => s with { Items = s.Items.Where(isVisible).ToList() })
+        .Where(s => s.Items.Count > 0);
 
     private bool isVisible(MenuItem item) => item.Href switch
     {
         "anchors" => FeatureFlags.AnchorsEnabled(Config),
         "nightscout" => FeatureFlags.BloodSugarEnabled(Config),
         "climate" => FeatureFlags.TemperatureEnabled(Config) || FeatureFlags.ForecastEnabled(Config),
-        "aspire" => !string.IsNullOrEmpty(Config["OTEL_EXPORTER_OTLP_ENDPOINT"]),
         _ => true,
     };
 
-    private static readonly MenuItem[] items =
+    private static readonly MenuSection[] sections =
     [
-        new("Home", "", "fas fa-home"),
-        new("Music", "music", "fas fa-music"),
-        new("Queue", "queue", "fas fa-stream"),
-        new("Playlists", "playlists", "fas fa-list-ul"),
-        new("Suggestions", "playlist-suggestions", "fas fa-wand-magic-sparkles"),
-        new("Folders", "folders", "fas fa-folder"),
-        new("Recently played", "recently-played", "fas fa-history"),
-        new("Streams", "streams", "fas fa-podcast"),
-        new("YouTube", "youtube", "fab fa-youtube"),
-        new("Autoplay", "autoplay", "fas fa-clock"),
-        new("Album art", "album-art", "fas fa-image"),
-        new("Anchors", "anchors", "fas fa-anchor"),
-        new("NightScout", "nightscout", "fas fa-heartbeat"),
-        new("Climate", "climate", "fas fa-temperature-half"),
-        new("Aspire", "aspire", "fas fa-chart-line"),
-        new("Settings", "settings", "fas fa-gear"),
+        new("listen", "Listen", false,
+        [
+            new("Home", "", "fas fa-home"),
+            new("Queue", "queue", "fas fa-stream"),
+            new("Music", "music", "fas fa-music"),
+            new("Playlists", "playlists", "fas fa-list-ul"),
+            new("Streams", "streams", "fas fa-podcast"),
+            new("YouTube", "youtube", "fab fa-youtube"),
+        ]),
+        new("library", "Library tools", false,
+        [
+            new("Recently played", "recently-played", "fas fa-history"),
+            new("Suggestions", "playlist-suggestions", "fas fa-wand-magic-sparkles"),
+        ]),
+        new("home", "Home & health", false,
+        [
+            new("Anchors", "anchors", "fas fa-anchor"),
+            new("Climate", "climate", "fas fa-temperature-half"),
+            new("NightScout", "nightscout", "fas fa-heartbeat"),
+        ]),
+        new("admin", "Admin", true,
+        [
+            new("Autoplay", "autoplay", "fas fa-clock"),
+            new("Album art", "album-art", "fas fa-image"),
+            new("Settings", "settings", "fas fa-gear"),
+        ]),
     ];
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Open == panelAttached)
+        {
+            return;
+        }
+
+        panelAttached = Open;
+        try
+        {
+            if (Open)
+            {
+                dotNetRef ??= DotNetObjectReference.Create(this);
+                await JS.InvokeVoidAsync("menuDismiss.openPanel", PanelId, dotNetRef);
+            }
+            else
+            {
+                await JS.InvokeVoidAsync("menuDismiss.closePanel", PanelId, ToggleId);
+            }
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException or ObjectDisposedException)
+        {
+            Logger.LogDebug(ex, "Couldn't update the app menu's focus and dismiss handling");
+        }
+    }
+
+    /// <summary>Escape, a tap outside the panel, or the screen going idle (menuDismiss.js).</summary>
+    [JSInvokable]
+    public Task CloseFromOutside() => InvokeAsync(() => OnClose.InvokeAsync());
+
+    public async ValueTask DisposeAsync()
+    {
+        if (panelAttached)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("menuDismiss.closePanel", PanelId, ToggleId);
+            }
+            catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException or ObjectDisposedException)
+            {
+                // The page is going away with the circuit.
+            }
+        }
+
+        dotNetRef?.Dispose();
+    }
 }

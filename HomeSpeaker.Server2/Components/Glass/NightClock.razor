@@ -7,7 +7,7 @@
     @if (Dashboard.BloodSugarEnabled && Dashboard.BloodSugar?.CurrentReading is { } reading)
     {
         <div class="hs-night-glucose hs-night-tone-@toneClass @(Dashboard.BloodSugar.IsStale ? "is-stale" : "")">
-            @reading.Sgv.ToString("0", CultureInfo.InvariantCulture) <span>@reading.DirectionIcon</span>
+            <span class="hs-night-value">@reading.Sgv.ToString("0", CultureInfo.InvariantCulture) <span>@reading.DirectionIcon</span></span>
             <span class="hs-night-age">@age(Dashboard.BloodSugar.TimeSinceLastReading)</span>
         </div>
     }
@@ -21,12 +21,12 @@
         _ => "normal",
     };
 
-    protected override void OnInitialized() => Dashboard.Changed += onChanged;
+    protected override void OnInitialized() => Dashboard.HealthChanged += onChanged;
 
     private void onChanged() => _ = InvokeAsync(StateHasChanged);
 
     private static string age(TimeSpan sinceReading) =>
         sinceReading.TotalMinutes < 1 ? "just now" : string.Create(CultureInfo.InvariantCulture, $"{(int)sinceReading.TotalMinutes} min ago");
 
-    public void Dispose() => Dashboard.Changed -= onChanged;
+    public void Dispose() => Dashboard.HealthChanged -= onChanged;
 }
