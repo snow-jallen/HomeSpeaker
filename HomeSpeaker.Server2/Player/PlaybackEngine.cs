@@ -69,10 +69,7 @@ public sealed class PlaybackEngine : IDisposable
         this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
         this.icyReader = icyReader;
         sleepTimer = new SleepTimer(timeProvider, onSleepTimerExpired);
-        if (icyReader is not null)
-        {
-            icyReader.TitleChanged += onStreamTitle;
-        }
+        icyReader?.TitleChanged += onStreamTitle;
     }
 
     public event EventHandler<string>? PlayerEvent;
