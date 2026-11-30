@@ -1,0 +1,53 @@
+@using HomeSpeaker.Server2.Services.Ui
+@inject ToastState Toasts
+@implements IDisposable
+
+<div class="hs-toasts" role="status" aria-live="polite">
+    @foreach (var toast in Toasts.Current)
+    {
+        <div class="glass hs-toast @(toast.Kind == ToastKind.Error ? "hs-toast--error" : "")" @key="toast.Id">
+            <span class="hs-toast-text">@toast.Message</span>
+            <button type="button" class="hs-toast-close" aria-label="Dismiss" @onclick="() => Toasts.Dismiss(toast.Id)">×</button>
+        </div>
+    }
+</div>
+
+@code {
+    private readonly HashSet<long> scheduled = [];
+    private bool disposed;
+
+    protected override void OnInitialized() => Toasts.Changed += onChanged;
+
+    // Changed can fire on any thread; do all bookkeeping on the renderer's sync context.
+    private void onChanged() => _ = InvokeAsync(() =>
+    {
+        if (disposed)
+        {
+            return;
+        }
+
+        var current = Toasts.Current;
+        scheduled.IntersectWith(current.Select(t => t.Id));
+        foreach (var toast in current)
+        {
+            if (scheduled.Add(toast.Id))
+            {
+                _ = dismissLaterAsync(toast);
+            }
+        }
+
+        StateHasChanged();
+    });
+
+    private async Task dismissLaterAsync(Toast toast)
+    {
+        await Task.Delay(toast.Duration);
+        Toasts.Dismiss(toast.Id);
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Toasts.Changed -= onChanged;
+    }
+}
