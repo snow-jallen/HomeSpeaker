@@ -4,6 +4,7 @@ struct WatchLibraryView: View {
     @Environment(ConnectionStore.self) private var store
     @State private var songs: [Song] = []
     @State private var isLoading = false
+    @State private var loadError: String?
 
     var groupedByArtist: [(artist: String, songs: [Song])] {
         let grouped = Dictionary(grouping: songs, by: \.displayArtist)
@@ -17,6 +18,10 @@ struct WatchLibraryView: View {
             Group {
                 if isLoading && songs.isEmpty {
                     ProgressView()
+                } else if let loadError, songs.isEmpty {
+                    WatchLoadErrorView(message: loadError) {
+                        Task { await load() }
+                    }
                 } else if songs.isEmpty {
                     Text("No songs")
                         .foregroundStyle(.secondary)
@@ -38,8 +43,13 @@ struct WatchLibraryView: View {
     private func load() async {
         guard let api = store.api else { return }
         isLoading = true
-        songs = (try? await api.getSongs()) ?? []
-        isLoading = false
+        defer { isLoading = false }
+        do {
+            songs = try await api.getSongs()
+            loadError = nil
+        } catch {
+            loadError = error.localizedDescription
+        }
     }
 }
 
@@ -53,8 +63,9 @@ struct WatchArtistSongsView: View {
         List(songs) { song in
             Button {
                 Task {
-                    try? await store.api?.playSong(song.songId)
-                    flash("Playing")
+                    await run(success: "Playing", failure: "Couldn't play") {
+                        try await $0.playSong(song.songId)
+                    }
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
@@ -70,8 +81,9 @@ struct WatchArtistSongsView: View {
             .swipeActions(edge: .trailing) {
                 Button {
                     Task {
-                        try? await store.api?.enqueueSong(song.songId)
-                        flash("Queued")
+                        await run(success: "Queued", failure: "Couldn't queue") {
+                            try await $0.enqueueSong(song.songId)
+                        }
                     }
                 } label: {
                     Image(systemName: "text.badge.plus")
@@ -92,11 +104,23 @@ struct WatchArtistSongsView: View {
         }
     }
 
-    private func flash(_ msg: String) {
+    private func run(success: String, failure: String, _ command: (APIClient) async throws -> Void) async {
+        guard let api = store.api else { return }
+        do {
+            try await command(api)
+            flash(success)
+        } catch {
+            flash(failure, seconds: 3)
+        }
+    }
+
+    private func flash(_ msg: String, seconds: Double = 1.5) {
         withAnimation { actionMessage = msg }
         Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            withAnimation { actionMessage = nil }
+            try? await Task.sleep(for: .seconds(seconds))
+            if actionMessage == msg {
+                withAnimation { actionMessage = nil }
+            }
         }
     }
 }

@@ -744,11 +744,21 @@ struct EditAlbumArtSheet: View {
 
     private func loadImage(from item: PhotosPickerItem?) async {
         guard let item else { return }
-        if let data = try? await item.loadTransferable(type: Data.self) {
-            imageData = data
-            if let uiImage = UIImage(data: data) {
-                previewImage = Image(uiImage: uiImage)
-            }
+        let loaded: Data?
+        do {
+            loaded = try await item.loadTransferable(type: Data.self)
+        } catch {
+            self.error = "Couldn't load that photo: \(error.localizedDescription)"
+            return
+        }
+        guard let data = loaded else {
+            self.error = "Couldn't load that photo."
+            return
+        }
+        self.error = nil
+        imageData = data
+        if let uiImage = UIImage(data: data) {
+            previewImage = Image(uiImage: uiImage)
         }
     }
 

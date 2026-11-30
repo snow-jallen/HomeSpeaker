@@ -7,10 +7,20 @@ struct YouTubeView: View {
     @State private var isSearching = false
     @State private var actionMessage: String?
     @State private var cachingIds: Set<String> = []
+    @State private var searchError: String?
 
     var body: some View {
         Group {
-            if results.isEmpty && !isSearching {
+            if let searchError, !isSearching {
+                ContentUnavailableView {
+                    Label("Search Failed", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(searchError)
+                } actions: {
+                    Button("Retry") { Task { await search() } }
+                        .buttonStyle(.borderedProminent)
+                }
+            } else if results.isEmpty && !isSearching {
                 ContentUnavailableView {
                     Label("Search YouTube", systemImage: "play.rectangle")
                 } description: {
@@ -109,29 +119,45 @@ struct YouTubeView: View {
     private func search() async {
         guard !query.isEmpty, let api = store.api else { return }
         isSearching = true
-        results = (try? await api.searchYouTube(query)) ?? []
-        isSearching = false
+        defer { isSearching = false }
+        do {
+            results = try await api.searchYouTube(query)
+            searchError = nil
+        } catch {
+            results = []
+            searchError = error.localizedDescription
+        }
     }
 
     private func play(video: VideoDto) async {
         guard let api = store.api else { return }
-        try? await api.playYouTubeVideo(id: video.id, title: video.title)
-        showMessage("Streaming: \(video.title)")
+        do {
+            try await api.playYouTubeVideo(id: video.id, title: video.title)
+            showMessage("Streaming: \(video.title)")
+        } catch {
+            showMessage("Couldn't stream \(video.title): \(error.localizedDescription)", seconds: 4)
+        }
     }
 
     private func cache(video: VideoDto) async {
         guard let api = store.api else { return }
         cachingIds.insert(video.id)
-        try? await api.cacheYouTubeVideo(video)
-        cachingIds.remove(video.id)
-        showMessage("Downloading: \(video.title)")
+        defer { cachingIds.remove(video.id) }
+        do {
+            try await api.cacheYouTubeVideo(video)
+            showMessage("Downloading: \(video.title)")
+        } catch {
+            showMessage("Couldn't download \(video.title): \(error.localizedDescription)", seconds: 4)
+        }
     }
 
-    private func showMessage(_ msg: String) {
+    private func showMessage(_ msg: String, seconds: Double = 2) {
         withAnimation { actionMessage = msg }
         Task {
-            try? await Task.sleep(for: .seconds(2))
-            withAnimation { actionMessage = nil }
+            try? await Task.sleep(for: .seconds(seconds))
+            if actionMessage == msg {
+                withAnimation { actionMessage = nil }
+            }
         }
     }
 }

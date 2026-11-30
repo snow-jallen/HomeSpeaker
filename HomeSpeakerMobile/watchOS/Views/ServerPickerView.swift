@@ -6,6 +6,7 @@ struct WatchServerPickerView: View {
     @State private var addHost = ""
     @State private var addPort = "80"
     @State private var addName = ""
+    @State private var deletingConnection: ServerConnection?
 
     var body: some View {
         NavigationStack {
@@ -35,11 +36,12 @@ struct WatchServerPickerView: View {
                             }
                         }
                         .swipeActions {
-                            Button(role: .destructive) {
-                                store.remove(conn)
+                            Button {
+                                deletingConnection = conn
                             } label: {
                                 Image(systemName: "trash")
                             }
+                            .tint(.red)
                         }
                     }
                 }
@@ -52,6 +54,20 @@ struct WatchServerPickerView: View {
             .navigationTitle("Servers")
             .sheet(isPresented: $showAdd) {
                 addServerSheet
+            }
+            .confirmationDialog(
+                "Remove Server?",
+                isPresented: Binding(
+                    get: { deletingConnection != nil },
+                    set: { if !$0 { deletingConnection = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: deletingConnection
+            ) { conn in
+                Button("Remove \(conn.name)", role: .destructive) {
+                    store.remove(conn)
+                }
+                Button("Cancel", role: .cancel) {}
             }
         }
     }

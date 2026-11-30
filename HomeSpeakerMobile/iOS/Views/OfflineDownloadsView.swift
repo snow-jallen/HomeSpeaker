@@ -4,6 +4,14 @@ struct OfflineDownloadsView: View {
     @Environment(ConnectionStore.self) private var store
     @Environment(OfflineDownloadsStore.self) private var offlineDownloads
     @State private var showingClearConfirmation = false
+    @State private var pendingRemoval: PendingRemoval?
+
+    /// A "keep offline" selection waiting for the user to confirm its removal.
+    private enum PendingRemoval {
+        case artist(OfflineArtistSelection)
+        case album(OfflineAlbumSelection)
+        case track(OfflineTrackSelection)
+    }
 
     var body: some View {
         List {
@@ -29,6 +37,22 @@ struct OfflineDownloadsView: View {
         } message: {
             Text("This deletes every downloaded file and clears your offline selections. Nothing is removed from the server.")
         }
+        .confirmationDialog(
+            "Stop Keeping Offline?",
+            isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingRemoval
+        ) { removal in
+            Button("Remove \(removalName(removal))", role: .destructive) {
+                remove(removal)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Its downloaded songs are deleted from this iPhone unless something else keeps them. Nothing is removed from the server.")
+        }
         .toolbar {
             if offlineDownloads.managedSongs.contains(where: { $0.status == .failed }) {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -37,6 +61,22 @@ struct OfflineDownloadsView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func removalName(_ removal: PendingRemoval) -> String {
+        switch removal {
+        case .artist(let selection): return selection.artist
+        case .album(let selection): return selection.album
+        case .track(let selection): return offlineDownloads.trackTitle(for: selection)
+        }
+    }
+
+    private func remove(_ removal: PendingRemoval) {
+        switch removal {
+        case .artist(let selection): offlineDownloads.removeArtistSelection(selection)
+        case .album(let selection): offlineDownloads.removeAlbumSelection(selection)
+        case .track(let selection): offlineDownloads.removeTrackSelection(selection)
         }
     }
 
@@ -87,11 +127,12 @@ struct OfflineDownloadsView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                offlineDownloads.removeArtistSelection(selection)
+                            Button {
+                                pendingRemoval = .artist(selection)
                             } label: {
                                 Label("Remove", systemImage: "trash")
                             }
+                            .tint(.red)
                         }
                     }
                 }
@@ -113,11 +154,12 @@ struct OfflineDownloadsView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                offlineDownloads.removeAlbumSelection(selection)
+                            Button {
+                                pendingRemoval = .album(selection)
                             } label: {
                                 Label("Remove", systemImage: "trash")
                             }
+                            .tint(.red)
                         }
                     }
                 }
@@ -133,11 +175,12 @@ struct OfflineDownloadsView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                offlineDownloads.removeTrackSelection(selection)
+                            Button {
+                                pendingRemoval = .track(selection)
                             } label: {
                                 Label("Remove", systemImage: "trash")
                             }
+                            .tint(.red)
                         }
                     }
                 }
