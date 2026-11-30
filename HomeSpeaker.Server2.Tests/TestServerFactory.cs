@@ -55,6 +55,9 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        // Not "Development": that would load the developer's gitignored appsettings.Development.json
+        // (Nightscout URL, Govee keys...) and make feature-gating tests depend on the machine.
+        builder.UseEnvironment("Testing");
         foreach (var pair in settings)
         {
             builder.UseSetting(pair.Key, pair.Value);

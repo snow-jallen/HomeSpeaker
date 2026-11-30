@@ -115,6 +115,7 @@ if (FeatureFlags.AnchorsEnabled(builder.Configuration))
 
 builder.Services.AddHostedService<AirPlayReceiverService>();
 builder.Services.AddScoped<HomeSpeakerService>(); // Scoped for Blazor components
+builder.Services.AddScoped<HomeSpeaker.Server2.Services.Ui.ToastState>();
 builder.Services.AddScoped<PlaylistService>();
 builder.Services.AddScoped<HomeSpeaker.Server2.Services.PlaylistSuggestions.PlaylistSuggestionService>();
 builder.Services.AddScoped<AutoPlayService>();
