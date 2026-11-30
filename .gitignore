@@ -401,3 +401,6 @@ HomeSpeaker.Server2/HomeSpeaker.Server2.csproj.lscache
 
 # Superpowers brainstorm/plan scratch
 .superpowers/
+
+# Pre-migration database backups (MigrationApplier)
+*.db.pre-*.bak
