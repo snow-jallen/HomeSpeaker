@@ -69,9 +69,9 @@
 
     private static string pct(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
 
-    protected override void OnInitialized() => Dashboard.Changed += onChanged;
+    protected override void OnInitialized() => Dashboard.HealthChanged += onChanged;
 
     private void onChanged() => _ = InvokeAsync(StateHasChanged);
 
-    public void Dispose() => Dashboard.Changed -= onChanged;
+    public void Dispose() => Dashboard.HealthChanged -= onChanged;
 }

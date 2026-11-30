@@ -41,7 +41,7 @@ public sealed record GlucoseCard(
             stale,
             FormatAge(age, stale),
             status.StatusText,
-            GlucoseChart.Build(status.RecentReadings, nowUtc));
+            GlucoseChart.Build(status.RecentReadings, GlucoseChart.WindowEnd(nowUtc)));
     }
 
     /// <summary>Signed with a real minus sign, e.g. "+6", "−3", "±0"; null when there is no delta.</summary>

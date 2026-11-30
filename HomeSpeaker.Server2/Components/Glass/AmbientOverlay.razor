@@ -72,7 +72,8 @@
                 }
                 @if (!np.IsStream)
                 {
-                    <div class="hs-progress"><div style="width:@((np.Percent * 100).ToString("F1", CultureInfo.InvariantCulture))%"></div></div>
+                    <div class="hs-progress" role="progressbar" aria-label="Song progress" aria-valuemin="0" aria-valuemax="100"
+                         aria-valuenow="@((np.Percent * 100).ToString("F0", CultureInfo.InvariantCulture))"><div style="width:@((np.Percent * 100).ToString("F1", CultureInfo.InvariantCulture))%"></div></div>
                 }
             </div>
         </div>

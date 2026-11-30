@@ -25,7 +25,22 @@ public sealed record GlucoseChart(
     public const double TargetLow = 70;
     public const double TargetHigh = 180;
 
+    /// <summary>The chart's right edge moves in steps of this (the CGM's reading interval).</summary>
+    public static readonly TimeSpan EndStep = TimeSpan.FromMinutes(5);
+
     public readonly record struct ChartPoint(double X, double Y);
+
+    /// <summary>
+    /// The right edge for a chart drawn at <paramref name="nowUtc"/>: now rounded up to the next <see cref="EndStep"/>.
+    /// The line then only moves when a step passes or a reading arrives, so a card re-rendered every few seconds
+    /// sends the browser the same SVG instead of one shifted by a fraction of a percent.
+    /// </summary>
+    public static DateTime WindowEnd(DateTime nowUtc)
+    {
+        var step = EndStep.Ticks;
+        var ticks = (nowUtc.Ticks + step - 1) / step * step;
+        return new DateTime(ticks, nowUtc.Kind);
+    }
 
     /// <summary>Builds the chart from readings in any order, or null when none fall inside the window.</summary>
     public static GlucoseChart? Build(IEnumerable<BloodSugarReading> readings, DateTime nowUtc)
