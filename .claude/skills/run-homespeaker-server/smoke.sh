@@ -6,13 +6,18 @@
 #
 # Flags:
 #   --keep        leave the server running after the checks (prints the PID)
-#   --screenshot  also capture the web UI with headless Edge/Chrome
+#   --screenshot  also capture the web UI with headless Edge/Chrome/Chromium
+# Works on Linux (Fedora, Ubuntu) and macOS.
 set -u
 
 PORT=5280
 BASE="http://localhost:$PORT"
-REPO_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-SCRATCH="${TMPDIR:-/tmp}/homespeaker-smoke"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# The repo this script lives in (also from a worktree); fall back to its fixed place in the tree.
+REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd "$SCRIPT_DIR/../../.." && pwd))"
+# Linux shells usually leave TMPDIR unset; macOS sets it to a per-user folder.
+TMPDIR="${TMPDIR:-/tmp}"
+SCRATCH="$TMPDIR/homespeaker-smoke"
 mkdir -p "$SCRATCH"
 LOG="$SCRATCH/server.log"
 KEEP=0
@@ -31,7 +36,16 @@ check() { # check <name> <ok:0|1>
 
 cd "$REPO_ROOT" || exit 1
 
-if lsof -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then
+portInUse() {
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1
+  elif command -v ss >/dev/null 2>&1; then
+    ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q .
+  else
+    curl -s -m 2 -o /dev/null "$BASE/" 2>/dev/null
+  fi
+}
+if portInUse; then
   echo "Port $PORT is already in use - is a server already running? Aborting." >&2
   exit 1
 fi
@@ -41,6 +55,7 @@ fi
 # ~3s of silent MPEG-1 Layer III frames plus an ID3v1 tag.)
 MP3="HomeSpeaker.Server2/HomeSpeakerMedia/smoke-test.mp3"
 if [ ! -f "$MP3" ]; then
+  mkdir -p "$(dirname "$MP3")"
   python3 - "$MP3" <<'EOF'
 import sys
 frame = bytes([0xFF, 0xFB, 0x90, 0x00]) + bytes(413)
@@ -53,7 +68,7 @@ id3v1 = (b"TAG" + field("Smoke Test Song", 30) + field("Smoke Test Artist", 30)
 with open(sys.argv[1], "wb") as f:
     f.write(frame * 120 + id3v1)
 EOF
-  echo "generated $MP3"
+  [ -s "$MP3" ] && echo "generated $MP3"
 fi
 
 echo "starting server (log: $LOG) ..."
@@ -63,8 +78,9 @@ RUN_PID=$!
 stop_server() {
   kill "$RUN_PID" 2>/dev/null
   # dotnet run launches an apphost binary named HomeSpeaker.Server2 (no .dll
-  # suffix in the command line) - match that, not "dotnet ... .dll".
-  pkill -f "bin/Debug/net.*HomeSpeaker.Server2" 2>/dev/null
+  # suffix in the command line) - match that, not "dotnet ... .dll". Only this
+  # checkout's server: other worktrees may be running their own.
+  pkill -f "$REPO_ROOT/HomeSpeaker.Server2/bin/Debug/net.*HomeSpeaker.Server2" 2>/dev/null
 }
 [ "$KEEP" = 1 ] || trap stop_server EXIT
 
@@ -110,9 +126,15 @@ check "delete radio stream" $?
 if [ "$SHOT" = 1 ]; then
   BROWSER=""
   for c in "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
-           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; do
+           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+           "/Applications/Chromium.app/Contents/MacOS/Chromium"; do
     [ -x "$c" ] && BROWSER="$c" && break
   done
+  if [ -z "$BROWSER" ]; then
+    for c in google-chrome google-chrome-stable chromium chromium-browser microsoft-edge microsoft-edge-stable; do
+      if command -v "$c" >/dev/null 2>&1; then BROWSER="$(command -v "$c")"; break; fi
+    done
+  fi
   if [ -n "$BROWSER" ]; then
     # --virtual-time-budget captures the server-side-rendered page (nav +
     # Now Playing card). A wall-clock --timeout instead catches the blank
@@ -129,6 +151,6 @@ fi
 echo
 echo "passed: $PASS  failed: $FAIL"
 if [ "$KEEP" = 1 ]; then
-  echo "server left running: PID $RUN_PID, $BASE (kill with: pkill -f 'bin/Debug/net.*HomeSpeaker.Server2')"
+  echo "server left running: PID $RUN_PID, $BASE (kill with: pkill -f '$REPO_ROOT/HomeSpeaker.Server2/bin/Debug/')"
 fi
 [ "$FAIL" = 0 ]

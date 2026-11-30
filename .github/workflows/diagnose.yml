@@ -1,8 +1,13 @@
 name: Diagnose Pi
 
-# Manual-only diagnostics for the Pis: container health, clocks, app logs,
-# and a screenshot of the touchscreen so display issues (like the sleepy-time
-# overlay not appearing) can be debugged without physical access.
+# Manual-only diagnostics for the Pis: container state, health, clocks, resources and error counts.
+#
+# This repository is public: anyone can read these job logs and download artifacts. So this workflow
+# never uploads screenshots of the touchscreen (family photos, glucose, habits), and never prints app
+# logs, app configuration, player status, Chromium's open pages, or the URLs of family services
+# (Nightscout, Immich, the tailnet). It prints only state, health JSON and counts. For anything more,
+# ssh to the Pi and run e.g. `docker logs homespeaker` or
+# `docker exec homespeaker curl -s localhost/api/diagnostics` there.
 on:
   workflow_dispatch:
 
@@ -13,62 +18,59 @@ jobs:
   diagnose:
     runs-on: [self-hosted, "${{ matrix.runner }}"]
     if: ${{ vars.DEPLOY_TARGETS != '' }}
-    env:
-      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(vars.DEPLOY_TARGETS || '[{}]') }}
 
     steps:
-    - name: Host clock and timezone
+    - name: Host clock, uptime and resources
       continue-on-error: true
-      run: date; timedatectl 2>/dev/null || true
+      run: |
+        echo "Host time (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')  NTP synchronized: $(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo unknown)"
+        echo "Uptime: $(uptime -p 2>/dev/null || uptime)"
+        echo "Load: $(cut -d' ' -f1-3 /proc/loadavg)"
+        free -m | sed -n '1,2p'
+        df -h / | tail -1 | awk '{print "Root disk: " $3 " used of " $2 " (" $5 ")"}'
+        command -v vcgencmd >/dev/null 2>&1 && vcgencmd measure_temp || true
 
-    - name: Container status
+    - name: Container state
       continue-on-error: true
-      run: docker ps -a
+      run: |
+        docker ps -a --filter name=homespeaker --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+        docker inspect homespeaker --format 'image: {{.Config.Image}}{{"\n"}}image id: {{.Image}}{{"\n"}}started: {{.State.StartedAt}}{{"\n"}}restarts: {{.RestartCount}}{{"\n"}}health: {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'
+        echo "Image built: $(docker image inspect "$(docker inspect homespeaker --format '{{.Image}}')" --format '{{.Created}}')"
+        docker stats --no-stream --format 'CPU {{.CPUPerc}}  memory {{.MemUsage}}' homespeaker
 
     - name: App container clock
       continue-on-error: true
-      run: docker exec homespeaker date
+      run: |
+        echo "Container time (UTC): $(docker exec homespeaker date -u '+%Y-%m-%d %H:%M:%S')"
 
-    - name: App logs (last 150 lines)
-      continue-on-error: true
-      run: docker logs --tail 150 homespeaker 2>&1
-
-    - name: Player status endpoint
-      continue-on-error: true
-      run: curl -sk --max-time 10 https://localhost/api/homespeaker/player/status; echo
-
-    - name: Chromium open pages (debug port)
-      continue-on-error: true
-      run: curl -s --max-time 5 http://localhost:9222/json/list || echo "debug port not available"
-
-    - name: Screenshot touchscreen
+    - name: Health
       continue-on-error: true
       run: |
-        export DISPLAY=:0
-        XAUTH=$(find "/home/${DEPLOY_USER}" -name '.Xauthority' 2>/dev/null | head -1)
-        [ -n "$XAUTH" ] && export XAUTHORITY=$XAUTH
-        rm -rf /tmp/pi-diag && mkdir -p /tmp/pi-diag
-        # Wayland desktops (labwc/wayfire): X screenshots come out black, so try grim first.
-        export XDG_RUNTIME_DIR=/run/user/$(id -u)
-        WL=$(ls "$XDG_RUNTIME_DIR" 2>/dev/null | grep -E '^wayland-[0-9]+$' | head -1)
-        if [ -n "$WL" ] && command -v grim >/dev/null 2>&1 && WAYLAND_DISPLAY=$WL grim /tmp/pi-diag/screen-$(hostname).png; then
-          echo "screenshot captured via grim ($WL)"
-        elif command -v scrot >/dev/null 2>&1; then
-          scrot /tmp/pi-diag/screen-$(hostname).png && echo "screenshot captured via scrot"
-        elif command -v import >/dev/null 2>&1; then
-          import -window root /tmp/pi-diag/screen-$(hostname).png && echo "screenshot captured via import"
-        else
-          xwd -root -out /tmp/pi-diag/screen-$(hostname).xwd && echo "screenshot captured via xwd (raw)"
-        fi
+        echo "/alive: $(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' https://localhost/alive)"
+        echo "/health:"
+        curl -sk --max-time 10 https://localhost/health; echo
 
-    - name: Upload screenshot
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+    - name: Warning and error counts (last 24 h of app logs)
       continue-on-error: true
-      with:
-        name: screen-${{ matrix.runner }}
-        path: /tmp/pi-diag/
-        if-no-files-found: ignore
+      run: |
+        # Counts only; the log lines themselves stay on the Pi. Category names are class names from this repo.
+        LOGS=$(docker logs --since 24h homespeaker 2>&1)
+        for level in warn fail crit; do
+          echo "$level: $(printf '%s\n' "$LOGS" | grep -c "^${level}: " || true)"
+        done
+        echo "Top categories with warnings or errors:"
+        printf '%s\n' "$LOGS" | sed -n -E 's/^(warn|fail|crit): ([A-Za-z0-9_.]+)\[.*/\1 \2/p' | sort | uniq -c | sort -rn | head -10
+
+    - name: Kiosk browser
+      continue-on-error: true
+      run: |
+        echo "Chromium processes: $(pgrep -c chrom || true)"
+        if PAGES=$(curl -s --max-time 5 http://localhost:9222/json/list); then
+          echo "Debug port: open pages: $(printf '%s' "$PAGES" | grep -c '"type": *"page"' || true)"
+        else
+          echo "Debug port: not available"
+        fi

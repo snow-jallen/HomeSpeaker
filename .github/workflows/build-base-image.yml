@@ -1,21 +1,39 @@
 name: Build and Push Base Image
 
+# Rebuilds ghcr.io/<owner>/homespeaker-base (ASP.NET Core 10.0 runtime + sox, ffmpeg, vlc).
+# Runs when Dockerfile.base changes on master, weekly (the floating aspnet:10.0 tag picks up .NET patch
+# releases, and the apt-get upgrade in Dockerfile.base picks up Ubuntu security fixes), or by hand.
+# A successful run on master triggers build-and-push.yml (workflow_run), which rebuilds the app image
+# on the new base; that run then deploys, and households pick it up with their nightly update.
 on:
   push:
     branches: [master]
     paths:
       - 'HomeSpeaker.Server2/Dockerfile.base'
+  schedule:
+    # Mondays 09:17 UTC. GitHub disables scheduled workflows after 60 days without repository activity.
+    - cron: '17 9 * * 1'
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-base-image
+  cancel-in-progress: false
 
 jobs:
   build-base:
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: write
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Lowercase repository owner
       run: echo "OWNER_LC=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
@@ -41,5 +59,7 @@ jobs:
         platforms: linux/arm64,linux/amd64
         push: true
         tags: ghcr.io/${{ env.OWNER_LC }}/homespeaker-base:latest
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+        # Always pull the current aspnet:10.0 and never reuse a cached apt layer: a cache hit would
+        # skip apt-get upgrade and ship last week's packages, which defeats the scheduled rebuild.
+        pull: true
+        no-cache: true

@@ -1,22 +1,77 @@
 name: Build and Push Docker Images
 
+# Builds and pushes ghcr.io/<owner>/homespeaker. deploy.yml runs after a successful run on master, and
+# households' nightly update pulls :latest, so the image is only built once the tests pass.
 on:
   push:
     branches:
       - master
     tags:
       - '20*.*.*'
+  # Rebuild on top of a freshly built base image (Dockerfile.base change, or the weekly security rebuild).
+  # When one push changes Dockerfile.base, the push-triggered run below still builds on the old base; the
+  # base build's completion then triggers this workflow again, and the concurrency group makes that run
+  # wait for (and finish after) the push-triggered one, so :latest ends up on the new base.
+  workflow_run:
+    workflows: ["Build and Push Base Image"]
+    types: [completed]
+    branches: [master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  # Push and workflow_run runs on master share github.ref (refs/heads/master), so they never push :latest
+  # at the same time and the later-started run (newest base, newest master) always wins.
+  group: build-and-push-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build-and-push:
+  test:
+    # For workflow_run, only a successful base build on master in this repository counts.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'master' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
-      packages: write
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Set up .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        global-json-file: global.json
+
+    # Debug build: TreatWarningsAsErrors is on, so a new warning fails here as it does locally.
+    - name: Build
+      run: dotnet build HomeSpeaker.sln
+
+    - name: Test
+      run: dotnet test HomeSpeaker.Server2.Tests --no-build
+
+  build-and-push:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      # Build provenance attestation (Sigstore OIDC token, attestation store).
+      id-token: write
+      attestations: write
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Lowercase repository owner
       run: echo "OWNER_LC=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
@@ -47,6 +102,7 @@ jobs:
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
     - name: Build and push multi-arch image
+      id: push
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: .
@@ -58,3 +114,13 @@ jobs:
         labels: ${{ steps.meta.outputs.labels }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
+
+    # Verify with: gh attestation verify oci://ghcr.io/<owner>/homespeaker:latest --repo <owner>/<repo>
+    - name: Attest build provenance
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-name: ghcr.io/${{ env.OWNER_LC }}/homespeaker
+        subject-digest: ${{ steps.push.outputs.digest }}
+        push-to-registry: true
+        # Storage records only work for organization-owned repositories.
+        create-storage-record: false

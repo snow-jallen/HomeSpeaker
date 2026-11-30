@@ -22,11 +22,25 @@
 **/secrets.dev.yaml
 **/values.dev.yaml
 LICENSE
-README.md**/*.db
-**/*.db-shm
-**/*.db-wal
+README.md
 **/*.http
+
+# Local data and secrets: databases (with plaintext API keys), media, data-protection keys, certificates,
+# env files with secrets, local settings. None of these belong in an image or a build context.
+**/*.db*
+**/HomeSpeakerMedia/
+**/.keys/
+**/*.pfx
+**/appsettings.Development.json
+**/homespeaker*.env
+**/*.log
+
+# Tool output and parts of the repo the image doesn't use
+artifacts/
+.playwright-mcp/
 .claude
-.squad
-.copilot
-HomeSpeakerMobile
+.squad/
+.copilot/
+.superpowers/
+test-results/
+HomeSpeakerMobile/

@@ -2,9 +2,13 @@ name: Enable Kiosk Mode
 
 # One-shot: points each Pi's open kiosk Chromium at https://<host>.<tailnet>/?kiosk=1.
 # The app then sets a long-lived "hs-kiosk=1" cookie, so the touchscreen gets
-# the ambient photo slideshow and night clock even though it loads the
-# Tailscale hostname (not localhost). The cookie lives in Chromium's profile and
-# survives reboots; re-run this only if that profile is reset.
+# the kiosk controls even though it loads the Tailscale hostname (not localhost).
+# The cookie lives in Chromium's profile and survives reboots; re-run this only
+# if that profile is reset.
+#
+# This repository is public: anyone can read these job logs and download artifacts. So this workflow
+# takes no screenshots of the touchscreen and doesn't print the kiosk URL (it names the tailnet) or
+# window titles. Check the result on the screen itself.
 on:
   workflow_dispatch:
 
@@ -38,7 +42,7 @@ jobs:
           exit 1
         fi
 
-        echo "Activating Chromium window $WID ($(xdotool getwindowname "$WID" 2>/dev/null))"
+        echo "Activating Chromium window $WID"
         xdotool windowactivate --sync "$WID"
         sleep 1
         # Ctrl+L focuses the (hidden) omnibox even in --kiosk mode.
@@ -46,30 +50,17 @@ jobs:
         sleep 0.5
         xdotool type --delay 20 "https://${KIOSK_HOST}.${TAILNET_DOMAIN}/?kiosk=1"
         xdotool key Return
-        echo "Navigated to https://${KIOSK_HOST}.${TAILNET_DOMAIN}/?kiosk=1"
+        echo "Navigated the kiosk to ?kiosk=1 on its own host"
 
-    - name: Wait for the idle slideshow (75s)
-      run: sleep 75
-
-    - name: Screenshot touchscreen
-      continue-on-error: true
+    - name: Check the page loaded
       run: |
+        sleep 15
         export DISPLAY=:0
         XAUTH=$(find "/home/${DEPLOY_USER}" -name '.Xauthority' 2>/dev/null | head -1)
         [ -n "$XAUTH" ] && export XAUTHORITY=$XAUTH
-        rm -rf /tmp/pi-kiosk && mkdir -p /tmp/pi-kiosk
-        if command -v scrot >/dev/null 2>&1; then
-          scrot /tmp/pi-kiosk/screen-$(hostname).png && echo "screenshot captured via scrot"
-        elif command -v import >/dev/null 2>&1; then
-          import -window root /tmp/pi-kiosk/screen-$(hostname).png && echo "screenshot captured via import"
+        # Only a yes/no goes to the log, not the title itself.
+        if xdotool getactivewindow getwindowname 2>/dev/null | grep -qiE 'home ?speaker'; then
+          echo "The active window shows a HomeSpeaker page"
         else
-          xwd -root -out /tmp/pi-kiosk/screen-$(hostname).xwd && echo "screenshot captured via xwd (raw)"
+          echo "::warning::The active window doesn't look like a HomeSpeaker page; check the touchscreen"
         fi
-
-    - name: Upload screenshot
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      continue-on-error: true
-      with:
-        name: kiosk-${{ matrix.runner }}
-        path: /tmp/pi-kiosk/
-        if-no-files-found: ignore

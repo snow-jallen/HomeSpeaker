@@ -239,6 +239,18 @@ if [ "$AIRPLAY" = 1 ]; then
     download scripts/start-shairport.sh "$INSTALL_DIR/scripts/start-shairport.sh" 755
 fi
 
+# Optional settings and secrets (API keys). Start from the all-commented template, readable only by the
+# user (who may run docker compose without sudo) and root (the update timer). Never replace an existing one.
+SETTINGS_FILE="$INSTALL_DIR/homespeaker.env"
+if [ -e "$SETTINGS_FILE" ]; then
+    if [ -n "$(find "$SETTINGS_FILE" -perm /077 2>/dev/null)" ]; then
+        warn "$SETTINGS_FILE can be read by other users and may hold API keys. Restrict it with: sudo chmod 600 $SETTINGS_FILE"
+    fi
+else
+    log "Creating $SETTINGS_FILE (optional settings and secrets, mode 600)"
+    download homespeaker.env.example "$SETTINGS_FILE" 600 "$TARGET_USER:$TARGET_GROUP"
+fi
+
 # The app image runs as its built-in user, uid 1000 (the Pi's first user).
 if [ "$TARGET_UID" != 1000 ]; then
     warn "$TARGET_USER has uid $TARGET_UID, but the HomeSpeaker container runs as uid 1000. It may not be able to write the music folder ($TARGET_HOME/music or MUSIC_DIR) or use the PulseAudio socket. Installing for the Pi's first user (uid 1000) avoids this; otherwise make the music folder writable by uid 1000."

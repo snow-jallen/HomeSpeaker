@@ -1,23 +1,26 @@
 # syntax=docker/dockerfile:1
 # Base image with system-level dependencies that change infrequently.
-# Rebuild and push manually (or via build-base-image.yml workflow) when
-# packages need to be added/updated. The app image (Dockerfile) builds on top
-# of this, skipping the slow apt-get step on every push.
+# build-base-image.yml rebuilds and pushes it when this file changes on master, every week
+# (to pick up ASP.NET Core patch releases on the 10.0 tag and Ubuntu security updates), or by hand.
+# A successful base build then rebuilds the app image (build-and-push.yml), which builds on top of
+# this one and so skips the slow apt-get step on every push.
 
+# Deliberately the floating 10.0 tag, not a digest: the weekly rebuild picks up each 10.0.x patch.
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 
 # Install runtime dependencies in one layer with cleanup
+# upgrade: apply security fixes for the packages already in the upstream image
 # --no-install-recommends: Don't install recommended packages (saves 100-200MB)
 # apt-get clean + rm: Remove apt cache (saves 50-100MB)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         sox \
         libsox-fmt-mp3 \
         alsa-utils \
         vlc \
         ffmpeg \
         curl \
-        iputils-ping \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

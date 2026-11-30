@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # App image — builds on the pre-built base (ghcr.io/snow-jallen/homespeaker-base)
 # which contains all system packages (sox, ffmpeg, vlc, etc.).
-# Rebuild the base image via the build-base-image.yml workflow when packages change.
+# build-base-image.yml rebuilds the base when Dockerfile.base changes and weekly, and each
+# successful base build triggers a rebuild of this image.
 
 ARG BASE_IMAGE=ghcr.io/snow-jallen/homespeaker-base:latest
 FROM ${BASE_IMAGE} AS base
