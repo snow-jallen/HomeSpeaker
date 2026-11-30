@@ -141,6 +141,79 @@ public sealed class BloodSugarServiceTests
         Assert.Empty(status.RecentReadings);
     }
 
+    private static (BloodSugarService Service, FakeHttpMessageHandler Handler, ManualTimeProvider Clock) createSwitchable(Func<bool> nightscoutUp, string json)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["NIGHTSCOUT_URL"] = "https://ns.test/" })
+            .Build();
+        var handler = new FakeHttpMessageHandler((_, _) => nightscoutUp() ? FakeHttpMessageHandler.Json(json) : throw new HttpRequestException("Wi-Fi blip"));
+        var clock = new ManualTimeProvider(now);
+        var service = new BloodSugarService(new HttpClient(handler), NullLogger<BloodSugarService>.Instance, configuration, new MemoryCache(new MemoryCacheOptions()), clock);
+        return (service, handler, clock);
+    }
+
+    [Fact]
+    public async Task FailedFetch_KeepsTheLastReading_MarkedStaleWithItsRealAge()
+    {
+        var up = true;
+        var (service, _, clock) = createSwitchable(() => up, $"[{entry(2, 125)},{entry(7, 120)}]");
+        var first = await service.GetBloodSugarStatusAsync();
+
+        up = false;
+        clock.Advance(TimeSpan.FromMinutes(3));
+        var status = await service.GetBloodSugarStatusAsync();
+
+        Assert.Equal(125, status.CurrentReading!.Sgv);
+        Assert.Equal([125, 120], status.RecentReadings.Select(r => r.Sgv));
+        Assert.True(status.IsStale);
+        Assert.Equal(TimeSpan.FromMinutes(5), status.TimeSinceLastReading);
+        Assert.Equal(first.LastUpdated, status.LastUpdated);
+    }
+
+    [Fact]
+    public async Task FailedFetch_IsReusedBriefly_SoEveryPageDoesNotRetry()
+    {
+        var (service, handler, clock) = createSwitchable(() => false, "[]");
+
+        await service.GetBloodSugarStatusAsync();
+        await service.GetBloodSugarStatusAsync();
+        Assert.Single(handler.Requests);
+
+        clock.Advance(TimeSpan.FromSeconds(31));
+        await service.GetBloodSugarStatusAsync();
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task NoReadingAtAll_LastUpdatedIsWhenTheOutageBegan()
+    {
+        var (service, _, clock) = createSwitchable(() => false, "[]");
+
+        var first = await service.GetBloodSugarStatusAsync();
+        clock.Advance(TimeSpan.FromMinutes(10));
+        var later = await service.GetBloodSugarStatusAsync();
+
+        Assert.Null(later.CurrentReading);
+        Assert.True(later.IsStale);
+        Assert.Equal(now.UtcDateTime, first.LastUpdated);
+        Assert.Equal(now.UtcDateTime, later.LastUpdated);
+    }
+
+    [Fact]
+    public async Task Recovery_ShowsTheFreshReading_NotStale()
+    {
+        var up = false;
+        var (service, _, clock) = createSwitchable(() => up, $"[{entry(-10, 140)}]");
+        await service.GetBloodSugarStatusAsync();
+
+        up = true;
+        clock.Advance(TimeSpan.FromMinutes(10));
+        var status = await service.GetBloodSugarStatusAsync();
+
+        Assert.Equal(140, status.CurrentReading!.Sgv);
+        Assert.False(status.IsStale);
+    }
+
     [Fact]
     public async Task EpochDate_IsPreferredOverDateString()
     {

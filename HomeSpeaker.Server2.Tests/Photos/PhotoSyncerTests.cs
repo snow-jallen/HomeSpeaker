@@ -312,6 +312,53 @@ public sealed class PhotoSyncerTests : IDisposable
     }
 
     [Fact]
+    public async Task Sync_RotatedPhotosStayServable_UntilTheLibraryStopsOfferingThem()
+    {
+        addImages(100);
+        await createSyncer(cacheSize: 10, rotatePercent: 30).SyncAsync(CancellationToken.None);
+
+        var offeredWithoutFile = 0;
+        void drawSlides()
+        {
+            for (var i = 0; i < 30; i++)
+            {
+                if (library.Next() is { } next && (!store.HasImage(next.Id) || (next.Partner is { } partner && !store.HasImage(partner.Id))))
+                {
+                    offeredWithoutFile++;
+                }
+            }
+        }
+
+        // Downloads take minutes on a Pi; the slideshow keeps asking for slides meanwhile.
+        immich.BeforeDownload = _ => drawSlides();
+        await createSyncer(cacheSize: 10, rotatePercent: 30).SyncAsync(CancellationToken.None);
+        immich.BeforeDownload = null;
+        drawSlides();
+
+        Assert.Equal(0, offeredWithoutFile);
+        Assert.Equal(10, cachedFileCount());
+        Assert.Equal(10, library.Count);
+    }
+
+    [Fact]
+    public async Task Sync_UnchangedAlbum_DoesNotRewriteTheManifest()
+    {
+        addImages(3);
+        await createSyncer().SyncAsync(CancellationToken.None);
+        var manifest = Path.Combine(temp.Path, "manifest.json");
+        var marked = File.GetLastWriteTimeUtc(manifest).AddHours(-1);
+        File.SetLastWriteTimeUtc(manifest, marked);
+
+        await createSyncer().SyncAsync(CancellationToken.None);
+        Assert.Equal(marked, File.GetLastWriteTimeUtc(manifest));
+
+        immich.Assets.Add(asset(IdA));
+        await createSyncer().SyncAsync(CancellationToken.None);
+        Assert.NotEqual(marked, File.GetLastWriteTimeUtc(manifest));
+        Assert.Contains(store.LoadManifest(), p => string.Equals(p.AssetId, IdA, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Sync_RotatesAtLeastOnePhoto_WhenPercentRoundsToZero()
     {
         addImages(100);

@@ -57,16 +57,33 @@ public sealed class VideoPrefetcher : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var settings = options.Value;
-        if (!SourceIsImmich || !settings.IsConfigured || settings.VideoPrefetchAhead <= 0 || settings.VideoPrefetchMaxMB <= 0)
+        // Keep the cleanup off the host startup path, and inside a catch: a failure there (bad Immich settings, an
+        // unreadable videos folder) must never stop the app, only prefetching.
+        await Task.Yield();
+        try
         {
-            logger.LogInformation("Video prefetch is disabled (Immich not configured or not the photo source, or Immich:VideoPrefetchAhead or Immich:VideoPrefetchMaxMB is 0 or less)");
+            var settings = options.Value;
+            if (!SourceIsImmich || !settings.IsConfigured || settings.VideoPrefetchAhead <= 0 || settings.VideoPrefetchMaxMB <= 0)
+            {
+                logger.LogInformation("Video prefetch is disabled (Immich not configured or not the photo source, or Immich:VideoPrefetchAhead or Immich:VideoPrefetchMaxMB is 0 or less)");
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Video prefetch is disabled: the Immich settings could not be read");
             return;
         }
 
-        // Keep the cleanup off the host startup path: a failure there must never stop the app from starting.
-        await Task.Yield();
-        store.DeleteStrayVideoFiles();
+        try
+        {
+            store.DeleteStrayVideoFiles();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Could not clean up stray files in the video cache; prefetching anyway");
+        }
+
         library.UpcomingChanged += RequestPass;
         try
         {

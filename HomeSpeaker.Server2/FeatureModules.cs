@@ -5,37 +5,17 @@ namespace HomeSpeaker.Server2;
 public static class FeatureModules
 {
     /// <summary>
-    /// Maps the endpoints of each optional feature module, but only when its config flag is on,
-    /// so a household that doesn't use a feature has no routes for it.
+    /// Maps the endpoints of each optional feature module. They are always mapped and gated per request
+    /// (<see cref="FeatureGate"/>): 404 while the feature's config flag is off, so a household that doesn't use a
+    /// feature sees no routes for it, and one that switches it on in settings gets them without a restart.
     /// </summary>
     public static WebApplication MapFeatureModules(this WebApplication app)
     {
-        var config = app.Configuration;
-        if (FeatureFlags.TemperatureEnabled(config))
-        {
-            app.MapTemperatureApi();
-        }
-
-        if (FeatureFlags.BloodSugarEnabled(config))
-        {
-            app.MapBloodSugarApi();
-        }
-
-        if (FeatureFlags.ForecastEnabled(config))
-        {
-            app.MapForecastApi();
-        }
-
-        if (FeatureFlags.AnchorsEnabled(config))
-        {
-            app.MapAnchorApi();
-        }
-
-        if (FeatureFlags.PushEnabled(config))
-        {
-            app.MapPushApi();
-        }
-
+        app.MapGroup(string.Empty).RequireFeature(FeatureFlags.TemperatureEnabled).MapTemperatureApi();
+        app.MapGroup(string.Empty).RequireFeature(FeatureFlags.BloodSugarEnabled).MapBloodSugarApi();
+        app.MapGroup(string.Empty).RequireFeature(FeatureFlags.ForecastEnabled).MapForecastApi();
+        app.MapGroup(string.Empty).RequireFeature(FeatureFlags.AnchorsEnabled).MapAnchorApi();
+        app.MapGroup(string.Empty).RequireFeature(FeatureFlags.PushEnabled).MapPushApi();
         return app;
     }
 }

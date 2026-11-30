@@ -19,8 +19,12 @@ internal sealed class FakeImmichClient : IImmichClient
             ? Task.FromException<IReadOnlyList<ImmichAsset>>(AlbumError)
             : Task.FromResult<IReadOnlyList<ImmichAsset>>(Assets.ToList());
 
+    /// <summary>Runs at the start of each download, to look at the cache and library mid-sync.</summary>
+    public Action<string>? BeforeDownload { get; set; }
+
     public async Task DownloadPreviewAsync(string assetId, Stream destination, CancellationToken cancellationToken)
     {
+        BeforeDownload?.Invoke(assetId);
         DownloadAttempts.Add(assetId);
         if (FailingDownloads.Contains(assetId))
         {

@@ -29,13 +29,14 @@ public sealed class RemoteAnchorPoller : BackgroundService
         using var timer = new PeriodicTimer(interval, timeProvider);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            if (!notifier.HasListeners || !AnchorSourceSettings.IsRemote(configuration))
-            {
-                continue;
-            }
-
             try
             {
+                // Always registered: idles unless anchors are on and live on another speaker, checked every tick.
+                if (!notifier.HasListeners || !FeatureFlags.AnchorsEnabled(configuration) || !AnchorSourceSettings.IsRemote(configuration))
+                {
+                    continue;
+                }
+
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var board = await scope.ServiceProvider.GetRequiredService<RemoteAnchorStore>().GetBoardAsync(cancellationToken: stoppingToken);
                 if (watcher.Changed(board))

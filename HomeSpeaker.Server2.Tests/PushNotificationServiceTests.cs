@@ -184,6 +184,78 @@ public sealed class PushNotificationServiceTests
         Assert.Equal("high", fixture.Sender.SentNotifications[1].Data["stateKey"]);
     }
 
+    private static BloodSugarStatus bloodSugar(DateTime utcNow, int sgv, int minutesOld, bool isStale) => new()
+    {
+        CurrentReading = new BloodSugarReading { Sgv = sgv, DateString = utcNow.AddMinutes(-minutesOld), Direction = "Flat" },
+        TimeSinceLastReading = TimeSpan.FromMinutes(minutesOld),
+        LastUpdated = utcNow,
+        IsStale = isStale
+    };
+
+    private static async Task<(PushNotificationTestFixture Fixture, PushNotificationService Service, DateTime Now)> bloodSugarFixtureAsync()
+    {
+        var fixture = await PushNotificationTestFixture.CreateAsync();
+        var service = fixture.CreateService();
+        await service.RegisterDeviceAsync(new PushDeviceRegistrationRequest
+        {
+            InstallationId = "blood-sugar-device",
+            DeviceToken = new string('f', 64),
+            TemperatureAlertsEnabled = false,
+            BloodSugarAlertsEnabled = true
+        });
+        return (fixture, service, fixture.TimeProvider.GetUtcNow().UtcDateTime);
+    }
+
+    [Fact]
+    public async Task BloodSugar_FetchBlipDuringALow_NeitherAlertsNorResetsTheLowState()
+    {
+        var (fixture, service, now) = await bloodSugarFixtureAsync();
+        await using var _ = fixture;
+
+        await service.NotifyBloodSugarStatusAsync(bloodSugar(now, 63, minutesOld: 2, isStale: false));
+
+        // NightScout didn't answer: the service serves the last reading, marked stale.
+        await service.NotifyBloodSugarStatusAsync(bloodSugar(now, 63, minutesOld: 6, isStale: true));
+
+        // Back: still low, within the repeat window, so no second "low".
+        await service.NotifyBloodSugarStatusAsync(bloodSugar(now, 62, minutesOld: 1, isStale: false));
+
+        var sent = Assert.Single(fixture.Sender.SentNotifications);
+        Assert.Equal("low", sent.Data["stateKey"]);
+    }
+
+    [Fact]
+    public async Task BloodSugar_NoReading_AlertsOnlyAfterTwentyMinutes()
+    {
+        var (fixture, service, now) = await bloodSugarFixtureAsync();
+        await using var _ = fixture;
+
+        // Without a reading, LastUpdated is when the readings went missing.
+        await service.NotifyBloodSugarStatusAsync(new BloodSugarStatus { IsStale = true, LastUpdated = now.AddMinutes(-5) });
+        Assert.Empty(fixture.Sender.SentNotifications);
+
+        await service.NotifyBloodSugarStatusAsync(new BloodSugarStatus { IsStale = true, LastUpdated = now.AddMinutes(-21) });
+
+        var sent = Assert.Single(fixture.Sender.SentNotifications);
+        Assert.Equal("no-data", sent.Data["stateKey"]);
+    }
+
+    [Fact]
+    public async Task BloodSugar_StaleAlert_OnlyOnceTheReadingIsTwentyMinutesOld()
+    {
+        var (fixture, service, now) = await bloodSugarFixtureAsync();
+        await using var _ = fixture;
+
+        await service.NotifyBloodSugarStatusAsync(bloodSugar(now, 120, minutesOld: 16, isStale: true));
+        Assert.Empty(fixture.Sender.SentNotifications);
+
+        await service.NotifyBloodSugarStatusAsync(bloodSugar(now, 120, minutesOld: 25, isStale: true));
+
+        var sent = Assert.Single(fixture.Sender.SentNotifications);
+        Assert.Equal("stale", sent.Data["stateKey"]);
+        Assert.Contains("25m", sent.Body, StringComparison.Ordinal);
+    }
+
     private sealed class PushNotificationTestFixture : IAsyncDisposable
     {
         private readonly SqliteConnection connection;

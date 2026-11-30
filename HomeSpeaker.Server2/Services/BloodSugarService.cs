@@ -4,6 +4,12 @@ using Microsoft.Extensions.Caching.Memory;
 
 namespace HomeSpeaker.Server2.Services;
 
+/// <summary>
+/// Blood sugar from NightScout, cached and fetched by one caller at a time. A failed fetch keeps showing the last
+/// reading NightScout gave (marked stale, aged to now) instead of blanking the card, so a Wi-Fi blip neither hides the
+/// number nor trips "data unavailable" alerts. Without any reading, <see cref="BloodSugarStatus.LastUpdated"/> is when
+/// the readings went missing, which is what the alert worker measures an outage by.
+/// </summary>
 public sealed class BloodSugarService : IBloodSugarService
 {
     private readonly HttpClient httpClient;
@@ -12,12 +18,19 @@ public sealed class BloodSugarService : IBloodSugarService
     private readonly IMemoryCache cache;
     private readonly TimeProvider timeProvider;
 
-    private const string CacheKey = "blood-sugar-status";
-
     /// <summary>Upper bound on entries for the 3-hour window: 180 at a 1-minute cadence, with headroom.</summary>
     private const int HistoryCountCap = 400;
 
     private static readonly TimeSpan historyWindow = TimeSpan.FromHours(3);
+
+    /// <summary>A reading older than this is shown as stale.</summary>
+    private static readonly TimeSpan staleAfter = TimeSpan.FromMinutes(15);
+
+    /// <summary>How long a failed fetch, or an answer without a reading, is reused before NightScout is asked again.</summary>
+    private static readonly TimeSpan retryAfterFailure = TimeSpan.FromSeconds(30);
+
+    /// <summary>Upper bound on keeping an answer; <see cref="isFresh"/> replaces it sooner.</summary>
+    private static readonly TimeSpan entryLifetime = TimeSpan.FromMinutes(5);
 
     public BloodSugarService(HttpClient httpClient, ILogger<BloodSugarService> logger, IConfiguration configuration, IMemoryCache cache, TimeProvider timeProvider)
     {
@@ -30,87 +43,64 @@ public sealed class BloodSugarService : IBloodSugarService
 
     public async Task<BloodSugarStatus> GetBloodSugarStatusAsync(CancellationToken cancellationToken = default)
     {
-        // Try to get cached value and check if it needs refresh based on smart logic
-        if (cache.TryGetValue(CacheKey, out BloodSugarStatus? cachedValue) && cachedValue != null)
+        var nightscoutUrl = configuration["NIGHTSCOUT_URL"];
+        if (string.IsNullOrEmpty(nightscoutUrl))
         {
-            var shouldRefresh = shouldRefreshBloodSugarCache(cachedValue);
-            if (!shouldRefresh)
+            logger.LogDebug("NIGHTSCOUT_URL not configured");
+            return new BloodSugarStatus
             {
-                logger.LogInformation("Returning cached blood sugar status ({Sgv} mg/dL, {Count} recent readings)", cachedValue.CurrentReading?.Sgv, cachedValue.RecentReadings.Count);
-                return cachedValue;
-            }
+                LastUpdated = timeProvider.GetUtcNow().UtcDateTime,
+                IsStale = true,
+                CurrentReading = null
+            };
         }
 
-        // Cache miss or needs refresh, fetch new data
-        logger.LogInformation("Blood sugar cache refresh needed, fetching fresh data...");
-        var bloodSugarStatus = await getBloodSugarStatusInternalAsync(cancellationToken);
+        // Keyed by the URL so switching NightScout sites never shows the previous site's readings.
+        var keys = new CacheKeys(nightscoutUrl);
+        var fetched = await cache.GetOrFetchAsync(
+            keys.Status,
+            ct => fetchAsync(nightscoutUrl, keys, ct),
+            _ => entryLifetime,
+            isFresh,
+            cancellationToken);
 
-        // Cache with smart expiration based on reading age
-        var cacheExpiration = calculateCacheExpiration(bloodSugarStatus);
-        var cacheOptions = new MemoryCacheEntryOptions
+        if (logger.IsEnabled(LogLevel.Debug))
         {
-            AbsoluteExpirationRelativeToNow = cacheExpiration,
-            Priority = CacheItemPriority.High
-        };
+            logger.LogDebug("Blood sugar status: {Sgv} mg/dL, {Count} recent readings, fetched at {FetchedAt:O}", fetched.Status.CurrentReading?.Sgv, fetched.Status.RecentReadings.Count, fetched.FetchedAt);
+        }
 
-        cache.Set(CacheKey, bloodSugarStatus, cacheOptions);
-        logger.LogInformation("Blood sugar data cached for {Seconds} seconds ({Sgv} mg/dL, {Count} recent readings)", cacheExpiration.TotalSeconds, bloodSugarStatus.CurrentReading?.Sgv, bloodSugarStatus.RecentReadings.Count);
-
-        return bloodSugarStatus;
+        return fetched.Status;
     }
 
-    private bool shouldRefreshBloodSugarCache(BloodSugarStatus cachedStatus)
+    /// <summary>
+    /// Whether a cached answer is still good. A fresh reading is kept longer than one that is due to be replaced (the
+    /// uploader sends one every few minutes); an answer without a reading, or from a failed fetch, only briefly.
+    /// </summary>
+    private bool isFresh(FetchedStatus fetched)
     {
-        // If no current reading, refresh more frequently
-        if (cachedStatus.CurrentReading == null)
+        var utcNow = timeProvider.GetUtcNow().UtcDateTime;
+        var cacheAge = utcNow - fetched.FetchedAt;
+        if (fetched.Failed || fetched.Status.CurrentReading is null)
         {
-            return true; // Always refresh when no data
+            return cacheAge < retryAfterFailure;
         }
 
-        var utcNow = timeProvider.GetUtcNow().UtcDateTime;
-        var readingAge = utcNow - cachedStatus.CurrentReading.Date;
-        var cacheAge = utcNow - cachedStatus.LastUpdated;
+        var readingAge = utcNow - fetched.Status.CurrentReading.Date.ToUniversalTime();
 
         // If reading is very fresh (< 2 minutes), can cache longer
         if (readingAge.TotalMinutes < 2)
         {
-            return cacheAge.TotalMinutes >= 2;
+            return cacheAge.TotalMinutes < 2;
         }
 
         // If reading is getting older (2-4 minutes), refresh more often
         if (readingAge.TotalMinutes < 4)
         {
-            return cacheAge.TotalMinutes >= 1;
+            return cacheAge.TotalMinutes < 1;
         }
 
         // If reading is 4+ minutes old, refresh frequently (next update expected soon)
-        return cacheAge.TotalSeconds >= 30;
-    }
-
-    private TimeSpan calculateCacheExpiration(BloodSugarStatus status)
-    {
-        // If no reading, cache for 1 minute
-        if (status.CurrentReading == null)
-        {
-            return TimeSpan.FromMinutes(1);
-        }
-
-        var readingAge = timeProvider.GetUtcNow().UtcDateTime - status.CurrentReading.Date;
-
-        // Fresh reading (< 2 min): cache for 2 minutes
-        if (readingAge.TotalMinutes < 2)
-        {
-            return TimeSpan.FromMinutes(2);
-        }
-
-        // Getting close to next update (2-4 min): cache for 1 minute
-        if (readingAge.TotalMinutes < 4)
-        {
-            return TimeSpan.FromMinutes(1);
-        }
-
-        // Very close to next update (4+ min): cache for 30 seconds
-        return TimeSpan.FromSeconds(30);
+        return cacheAge.TotalSeconds < 30;
     }
 
     /// <summary>
@@ -125,87 +115,121 @@ public sealed class BloodSugarService : IBloodSugarService
 
     private async Task<List<BloodSugarReading>> fetchEntriesAsync(string apiUrl, CancellationToken cancellationToken)
     {
-        logger.LogInformation("Fetching blood sugar data from: {ApiUrl}", apiUrl);
+        // The URL may carry a NightScout token, so it is not logged.
+        logger.LogDebug("Fetching blood sugar entries from NightScout");
         var response = await httpClient.GetAsync(apiUrl, cancellationToken);
         response.EnsureSuccessStatusCode();
         var json = await response.Content.ReadAsStringAsync(cancellationToken);
         return selectReadings(NightscoutEntryParser.Parse(json));
     }
 
-    private async Task<BloodSugarStatus> getBloodSugarStatusInternalAsync(CancellationToken cancellationToken = default)
+    private async Task<FetchedStatus> fetchAsync(string nightscoutUrl, CacheKeys keys, CancellationToken cancellationToken)
     {
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        List<BloodSugarReading> entries;
         try
         {
-            var nightscoutUrl = configuration["NIGHTSCOUT_URL"];
-            if (string.IsNullOrEmpty(nightscoutUrl))
-            {
-                logger.LogWarning("NIGHTSCOUT_URL not configured");
-                return new BloodSugarStatus
-                {
-                    LastUpdated = timeProvider.GetUtcNow().UtcDateTime,
-                    IsStale = true,
-                    CurrentReading = null
-                };
-            }
-
             // One request serves both the current reading and the trend line: everything in the last 3 hours,
             // whatever the uploader's cadence is.
-            var now = timeProvider.GetUtcNow().UtcDateTime;
             var since = new DateTimeOffset(now - historyWindow).ToUnixTimeMilliseconds();
             var baseUrl = $"{nightscoutUrl.TrimEnd('/')}/api/v1/entries.json";
-            var entries = await fetchEntriesAsync($"{baseUrl}?find[type]=sgv&find[date][$gte]={since.ToString(CultureInfo.InvariantCulture)}&count={HistoryCountCap}", cancellationToken);
+            entries = await fetchEntriesAsync($"{baseUrl}?find[type]=sgv&find[date][$gte]={since.ToString(CultureInfo.InvariantCulture)}&count={HistoryCountCap}", cancellationToken);
 
             if (entries.Count == 0)
             {
                 // Nothing in the window: the uploader may have been down for hours. Still show the last reading, as stale.
                 entries = await fetchEntriesAsync($"{baseUrl}?find[type]=sgv&count=1", cancellationToken);
             }
-
-            if (entries.Count == 0)
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // Warn once per outage; while it lasts, each retry logs at Debug only.
+            if (cache.TryGetValue(keys.FailingSince, out DateTime _))
             {
-                logger.LogWarning("No blood sugar entries found");
-                return new BloodSugarStatus
-                {
-                    LastUpdated = timeProvider.GetUtcNow().UtcDateTime,
-                    IsStale = true,
-                    CurrentReading = null
-                };
+                logger.LogDebug(ex, "NightScout is still unreachable");
+            }
+            else
+            {
+                cache.Set(keys.FailingSince, now, new MemoryCacheEntryOptions { Priority = CacheItemPriority.NeverRemove });
+                logger.LogWarning(ex, "Failed to fetch blood sugar data from NightScout; showing the last reading until it answers");
             }
 
-            var latestReading = entries[0];
-            var readingTime = latestReading.Date;
-            var timeSinceReading = now - readingTime.ToUniversalTime();
-
-            // Consider data stale if it's more than 15 minutes old
-            var isStale = timeSinceReading.TotalMinutes > 15;
-
-            return new BloodSugarStatus
-            {
-                CurrentReading = latestReading,
-                RecentReadings = entries.Where(r => r.Date.ToUniversalTime() >= now - historyWindow).ToList(),
-                LastUpdated = now,
-                IsStale = isStale,
-                TimeSinceLastReading = timeSinceReading
-            };
+            return new FetchedStatus(lastGoodOrNothing(keys, now), now, Failed: true);
         }
-        catch (Exception ex)
+
+        if (cache.TryGetValue(keys.FailingSince, out DateTime failingSince))
         {
-            logger.LogError(ex, "Failed to fetch blood sugar data from NightScout");
-            return new BloodSugarStatus
-            {
-                LastUpdated = DateTime.UtcNow.ToLocalTime(),
-                IsStale = true,
-                CurrentReading = null
-            };
+            cache.Remove(keys.FailingSince);
+            logger.LogInformation("NightScout answers again after {Minutes:F0} min", (now - failingSince).TotalMinutes);
         }
+
+        if (entries.Count == 0)
+        {
+            logger.LogWarning("No blood sugar entries found");
+            return new FetchedStatus(noReading(keys, now), now, Failed: false);
+        }
+
+        var latestReading = entries[0];
+        var timeSinceReading = now - latestReading.Date.ToUniversalTime();
+        var status = new BloodSugarStatus
+        {
+            CurrentReading = latestReading,
+            RecentReadings = entries.Where(r => r.Date.ToUniversalTime() >= now - historyWindow).ToList(),
+            LastUpdated = now,
+            IsStale = timeSinceReading > staleAfter,
+            TimeSinceLastReading = timeSinceReading
+        };
+
+        cache.Set(keys.LastGood, status, new MemoryCacheEntryOptions { Priority = CacheItemPriority.NeverRemove });
+        cache.Remove(keys.UnavailableSince);
+        return new FetchedStatus(status, now, Failed: false);
     }
 
     /// <summary>
-    /// Clears the blood sugar cache
+    /// While NightScout can't be reached: the last reading it gave, marked stale and aged to now (its
+    /// <see cref="BloodSugarStatus.LastUpdated"/> stays when NightScout last answered), or no reading at all.
+    /// </summary>
+    private BloodSugarStatus lastGoodOrNothing(CacheKeys keys, DateTime now)
+    {
+        if (!cache.TryGetValue(keys.LastGood, out BloodSugarStatus? last) || last?.CurrentReading is not { } reading)
+        {
+            return noReading(keys, now);
+        }
+
+        return new BloodSugarStatus
+        {
+            CurrentReading = reading,
+            RecentReadings = last.RecentReadings.Where(r => r.Date.ToUniversalTime() >= now - historyWindow).ToList(),
+            LastUpdated = last.LastUpdated,
+            IsStale = true,
+            TimeSinceLastReading = now - reading.Date.ToUniversalTime()
+        };
+    }
+
+    /// <summary>No reading to show; <see cref="BloodSugarStatus.LastUpdated"/> is when the readings went missing.</summary>
+    private BloodSugarStatus noReading(CacheKeys keys, DateTime now)
+    {
+        if (!cache.TryGetValue(keys.UnavailableSince, out DateTime since))
+        {
+            since = now;
+            cache.Set(keys.UnavailableSince, since, new MemoryCacheEntryOptions { Priority = CacheItemPriority.NeverRemove });
+        }
+
+        return new BloodSugarStatus
+        {
+            LastUpdated = since,
+            IsStale = true,
+            CurrentReading = null
+        };
+    }
+
+    /// <summary>
+    /// Clears the cached answer. The last good reading and the outage clock survive, so a refresh during an outage
+    /// still shows the last reading and doesn't restart the wait before a "data unavailable" alert.
     /// </summary>
     public void ClearCache()
     {
-        cache.Remove(CacheKey);
+        cache.Remove(new CacheKeys(configuration["NIGHTSCOUT_URL"] ?? string.Empty).Status);
         logger.LogInformation("Blood sugar cache cleared");
     }
 
@@ -231,5 +255,18 @@ public sealed class BloodSugarService : IBloodSugarService
         logger.LogInformation("Refreshing blood sugar data (clearing cache and fetching fresh data)");
         await ClearCacheAsync(cancellationToken);
         return await GetBloodSugarStatusAsync(cancellationToken);
+    }
+
+    private sealed record FetchedStatus(BloodSugarStatus Status, DateTime FetchedAt, bool Failed);
+
+    private readonly record struct CacheKeys(string NightscoutUrl)
+    {
+        public string Status => "blood-sugar-status|" + NightscoutUrl;
+
+        public string LastGood => "blood-sugar-last-good|" + NightscoutUrl;
+
+        public string UnavailableSince => "blood-sugar-unavailable-since|" + NightscoutUrl;
+
+        public string FailingSince => "blood-sugar-failing-since|" + NightscoutUrl;
     }
 }

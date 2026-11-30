@@ -328,6 +328,42 @@ public sealed class TemperatureServiceTests
     }
 
     [Fact]
+    public async Task PagesMissingTogether_ShareOneGoveeFetch()
+    {
+        var devices = devicesJson(("boys", "Boys Room"));
+        using var firstRequestArrived = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var service = createService((request, body) =>
+        {
+            firstRequestArrived.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+            return respondWith(request, body, devices, _ => FakeHttpMessageHandler.Json(stateJson(70)));
+        }, out var handler);
+
+        var pages = Enumerable.Range(0, 5).Select(_ => Task.Run(() => service.GetTemperatureStatusAsync())).ToList();
+        Assert.True(firstRequestArrived.Wait(TimeSpan.FromSeconds(10)));
+        await Task.Delay(200);
+        release.Set();
+        await Task.WhenAll(pages);
+
+        // One devices call and one state call for the one sensor, not five of each.
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task ApiKey_IsSentOnEachRequest()
+    {
+        var devices = devicesJson(("boys", "Boys Room"));
+        var service = createService((request, body) => respondWith(request, body, devices, _ => FakeHttpMessageHandler.Json(stateJson(70))), out var handler);
+
+        await service.GetTemperatureStatusAsync();
+
+        Assert.NotEmpty(handler.Requests);
+        Assert.All(handler.Requests, r => Assert.Equal("test-key", Assert.Single(r.Request.Headers.GetValues("Govee-API-Key"))));
+        Assert.All(handler.Requests, r => Assert.StartsWith("https://govee.test/", r.Request.RequestUri!.ToString(), StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task SensorDiagnostics_AreCachedSoRepeatedHitsDoNotSpendGoveeQuota()
     {
         var devices = devicesJson(("boys", "Boys Room"));

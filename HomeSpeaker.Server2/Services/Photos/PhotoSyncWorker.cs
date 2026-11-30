@@ -11,14 +11,24 @@ public sealed class PhotoSyncWorker(
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var immich = options.Value;
-        if (!source.IsConfigured)
+        TimeSpan interval;
+        try
         {
-            logger.LogInformation("No photo source is configured (Immich settings, or a photos folder); the photo slideshow is disabled");
+            if (!source.IsConfigured)
+            {
+                logger.LogInformation("No photo source is configured (Immich settings, or a photos folder); the photo slideshow is disabled");
+                return;
+            }
+
+            interval = TimeSpan.FromMinutes(Math.Max(1, options.Value.SyncIntervalMinutes));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // An exception out of ExecuteAsync stops the whole app; bad photo settings should only stop the slideshow.
+            logger.LogError(ex, "Photo sync is disabled: the photo settings could not be read");
             return;
         }
 
-        var interval = TimeSpan.FromMinutes(Math.Max(1, immich.SyncIntervalMinutes));
         while (!stoppingToken.IsCancellationRequested)
         {
             try

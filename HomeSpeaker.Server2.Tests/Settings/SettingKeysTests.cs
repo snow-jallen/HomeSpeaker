@@ -10,13 +10,10 @@ public sealed class SettingKeysTests
     [InlineData(SettingKeys.ImmichApiKey)]
     [InlineData(SettingKeys.ImmichAlbumId)]
     [InlineData(SettingKeys.SlideSeconds)]
-    [InlineData(SettingKeys.NightscoutUrl)]
-    [InlineData(SettingKeys.TemperatureApiBaseUrl)]
-    [InlineData(SettingKeys.TemperatureApiKey)]
-    [InlineData(SettingKeys.Anchors)]
     [InlineData("immich:baseurl")]
     public void RequiresRestart_StartupKeys_True(string key) => Assert.True(SettingKeys.RequiresRestart(key));
 
+    /// <summary>Feature switches apply at once: endpoints are gated per request and workers check every pass.</summary>
     [Theory]
     [InlineData(SettingKeys.ForecastLatitude)]
     [InlineData(SettingKeys.ForecastLongitude)]
@@ -27,8 +24,15 @@ public sealed class SettingKeysTests
     [InlineData(SettingKeys.TemperatureIndoorRoom)]
     [InlineData(SettingKeys.TemperatureWindowAdvice)]
     [InlineData(SettingKeys.TemperatureThreshold)]
+    [InlineData(SettingKeys.TemperatureApiBaseUrl)]
+    [InlineData(SettingKeys.TemperatureApiKey)]
+    [InlineData(SettingKeys.TemperatureSource)]
+    [InlineData(SettingKeys.TemperatureHubUrl)]
+    [InlineData(SettingKeys.NightscoutUrl)]
+    [InlineData(SettingKeys.Anchors)]
     [InlineData(SettingKeys.AnchorsSource)]
     [InlineData(SettingKeys.AnchorsRemoteUrl)]
+    [InlineData(SettingKeys.AnchorsFeedUrl)]
     [InlineData("Setup:Completed")]
     public void RequiresRestart_LiveKeys_False(string key) => Assert.False(SettingKeys.RequiresRestart(key));
 }

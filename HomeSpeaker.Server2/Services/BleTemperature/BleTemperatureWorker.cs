@@ -2,13 +2,16 @@ namespace HomeSpeaker.Server2.Services.BleTemperature;
 
 /// <summary>
 /// Runs a <see cref="BleScanCycle"/> every <c>Temperature:Bluetooth:ScanEverySeconds</c> while Bluetooth is the
-/// temperature source. Registered only when it was the source at startup (changing the source needs a restart).
-/// Without a reachable BlueZ (no adapter, no D-Bus mount) it logs and keeps retrying slowly; the hub still serves
-/// readings other speakers send.
+/// temperature source. Always registered and checks the source on every cycle, so switching to Bluetooth in settings
+/// starts scanning without a restart (and switching away stops it). Without a reachable BlueZ (no adapter, no D-Bus
+/// mount) it logs and keeps retrying slowly; the hub still serves readings other speakers send.
 /// </summary>
 public sealed class BleTemperatureWorker : BackgroundService
 {
     private static readonly TimeSpan retryAfterFailure = TimeSpan.FromMinutes(5);
+
+    /// <summary>How often the source is checked again while Bluetooth is not the temperature source.</summary>
+    private static readonly TimeSpan idleCheck = TimeSpan.FromSeconds(30);
 
     private readonly BleScanCycle cycle;
     private readonly SensorReadingStore store;
@@ -27,6 +30,7 @@ public sealed class BleTemperatureWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Loaded whatever the source, so readings saved before a switch away and back are not lost.
         try
         {
             await store.LoadAsync(stoppingToken);
@@ -39,12 +43,13 @@ public sealed class BleTemperatureWorker : BackgroundService
         var failing = false;
         while (!stoppingToken.IsCancellationRequested)
         {
-            var wait = TemperatureSource.ScanTiming(configuration);
-            var pause = wait.Every - wait.Burst;
-            if (TemperatureSource.IsBluetooth(configuration))
+            var pause = idleCheck;
+            try
             {
-                try
+                if (TemperatureSource.IsBluetooth(configuration))
                 {
+                    var wait = TemperatureSource.ScanTiming(configuration);
+                    pause = wait.Every - wait.Burst;
                     await cycle.RunOnceAsync(stoppingToken);
                     if (failing)
                     {
@@ -52,16 +57,16 @@ public sealed class BleTemperatureWorker : BackgroundService
                         failing = false;
                     }
                 }
-                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                if (!failing)
                 {
-                    if (!failing)
-                    {
-                        logger.LogWarning(ex, "Bluetooth temperature scan failed (is /run/dbus mounted and is there an adapter?); retrying every {Minutes} min.", retryAfterFailure.TotalMinutes);
-                        failing = true;
-                    }
-
-                    pause = retryAfterFailure;
+                    logger.LogWarning(ex, "Bluetooth temperature scan failed (is /run/dbus mounted and is there an adapter?); retrying every {Minutes} min.", retryAfterFailure.TotalMinutes);
+                    failing = true;
                 }
+
+                pause = retryAfterFailure;
             }
 
             try
