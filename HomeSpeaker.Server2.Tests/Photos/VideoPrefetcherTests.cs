@@ -304,15 +304,16 @@ public sealed class VideoPrefetcherTests : IDisposable
         options.VideoPrefetchMaxMB = 5;
         var target = upcoming()[0];
 
-        // Six 64 KB chunks, one every 80 ms: about 480 ms in total, well past the 200 ms inactivity timeout, but never silent that long.
+        // Six 64 KB chunks, one every 100 ms: about 600 ms in total, past the 400 ms inactivity timeout, but never silent
+        // that long. The gap between them is wide (300 ms) because this runs on wall-clock time and CI runners stall.
         immich.OpenVideo = (_, _) =>
         {
-            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new UnknownLengthContent(6 * 64 * 1024, chunkDelay: TimeSpan.FromMilliseconds(80)) };
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new UnknownLengthContent(6 * 64 * 1024, chunkDelay: TimeSpan.FromMilliseconds(100)) };
             response.Content.Headers.ContentType = MediaTypeHeaderValue.Parse("video/mp4");
             return Task.FromResult(response);
         };
 
-        await createPrefetcher(inactivityTimeout: TimeSpan.FromMilliseconds(200)).RunOnceAsync(CancellationToken.None);
+        await createPrefetcher(inactivityTimeout: TimeSpan.FromMilliseconds(400)).RunOnceAsync(CancellationToken.None);
 
         Assert.True(store.HasVideo(target));
         Assert.DoesNotContain(log.Entries, e => e.Level == LogLevel.Warning);

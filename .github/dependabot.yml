@@ -32,6 +32,10 @@ updates:
     directory: /HomeSpeaker.Server2
     schedule:
       interval: weekly
+    # The images follow the app's .NET major version (net10.0); moving to a new major is a deliberate retarget.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   # Pinned third-party images in docker-compose.yml (shairport-sync, Aspire dashboard).
   - package-ecosystem: docker-compose
