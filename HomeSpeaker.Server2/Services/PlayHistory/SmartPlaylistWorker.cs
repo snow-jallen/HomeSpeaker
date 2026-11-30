@@ -53,7 +53,16 @@ public sealed class SmartPlaylistWorker : BackgroundService
                 .AsNoTracking()
                 .Select(i => new PlayRecord(i.SongPath, i.Timestamp, i.Skipped))
                 .ToListAsync(cancellationToken);
+            // The first library scan runs in the background; reading before it finishes would see no songs and
+            // empty every smart playlist. An empty library after the scan (music drive not mounted) is skipped too.
+            await library.StartLoading().WaitAsync(cancellationToken);
             var songPaths = library.Songs.Select(s => s.Path).OfType<string>().ToHashSet(StringComparer.Ordinal);
+            if (songPaths.Count == 0)
+            {
+                logger.LogWarning("The music library is empty; leaving the smart playlists as they are");
+                return;
+            }
+
             var playlists = SmartPlaylistRules.Build(history, songPaths, timeProvider.GetUtcNow().UtcDateTime);
             await ApplyAsync(db, playlists, logger, cancellationToken);
         }

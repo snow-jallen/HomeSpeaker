@@ -153,10 +153,12 @@ public sealed class HomeSpeakerService : IDisposable
 
         await Task.Run(() =>
         {
+            // Prefer the path: it identifies the file, while an id from an older page could match a different song.
+            var allSongs = library.Songs;
             var songsToPlay = songs
-                .Select(songViewModel => library.Songs.FirstOrDefault(song =>
-                    song.SongId == songViewModel.SongId ||
-                    (!string.IsNullOrWhiteSpace(songViewModel.Path) && song.Path == songViewModel.Path)))
+                .Select(songViewModel =>
+                    (!string.IsNullOrWhiteSpace(songViewModel.Path) ? allSongs.FirstOrDefault(song => song.Path == songViewModel.Path) : null)
+                    ?? allSongs.FirstOrDefault(song => song.SongId == songViewModel.SongId))
                 .Where(song => song != null)
                 .Cast<HomeSpeaker.Shared.Song>()
                 .ToList();
@@ -256,6 +258,8 @@ public sealed class HomeSpeakerService : IDisposable
     // Song library
     public async Task<IEnumerable<SongViewModel>> GetAllSongsAsync()
     {
+        // Wait for the first background scan so the Music page shows "Loading…" rather than an empty library.
+        await library.StartLoading();
         return await Task.Run(() => library.Songs.Select(s => s.ToSongViewModel()));
     }
 

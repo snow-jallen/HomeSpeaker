@@ -60,6 +60,20 @@ public sealed class PlaylistServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task PlayingASmartPlaylistDoesNotOfferToRemoveSongsFromIt()
+    {
+        var service = await createServiceAsync();
+        dbContext!.Playlists.Add(new Data.Playlist { Name = "Most Loved", AutoKind = "most-loved", Songs = [new() { SongPath = "/music/a.mp3", Order = 0 }] });
+        await dbContext.SaveChangesAsync();
+
+        await service.PlayPlaylistAsync("Most Loved");
+
+        Assert.Null(tracker.PlaylistFor(player.Status.CurrentSong));
+        Assert.False(await service.RemovePlayingSongAsync());
+        Assert.Equal(["/music/a.mp3"], await playlistPathsAsync("Most Loved"));
+    }
+
+    [Fact]
     public async Task RemovePlayingSongTakesItOutOfThePlaylistAndSkipsIt()
     {
         var service = await createServiceAsync();

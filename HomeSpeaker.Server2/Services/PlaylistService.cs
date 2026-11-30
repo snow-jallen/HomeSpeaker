@@ -181,7 +181,16 @@ public class PlaylistService
             player.EnqueueSong(song);
         }
 
-        playingPlaylist.Started(playlistName, songs.Select(s => s.Path!));
+        // Smart playlists are rebuilt from play history every few hours, so removing "the playing song" from one
+        // would silently come back. Don't offer it: only hand-made playlists become the playing playlist.
+        if (playlist.AutoKind is null)
+        {
+            playingPlaylist.Started(playlistName, songs.Select(s => s.Path!));
+        }
+        else
+        {
+            playingPlaylist.Forget();
+        }
     }
 
     public async Task RenamePlaylistAsync(string oldName, string newName)

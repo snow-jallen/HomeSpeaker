@@ -46,17 +46,35 @@ public class DefaultFileSource : IFileSource
             Directory.CreateDirectory(musicFolder);
         }
 
-        return Directory.GetFiles(musicFolder, "*.mp3", SearchOption.AllDirectories);
+        // Dot-folders (.deleted, .photo-cache, .keys) are the app's own, never part of the library.
+        return Directory.GetFiles(musicFolder, "*.mp3", SearchOption.AllDirectories)
+            .Where(file => !Path.GetRelativePath(musicFolder, file)
+                .Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                .Any(segment => segment.StartsWith('.')));
     }
 
+    /// <summary>
+    /// Moves the file into <c>.deleted/</c> inside the music folder, keeping its relative path, so a deleted song
+    /// stays on the media volume (in the container the user profile is not persisted) and can be put back by hand.
+    /// </summary>
     public void SoftDelete(string path)
     {
-        var destFolder = Path.Combine(userProfile, "DeletedMusic");
-        if (!Directory.Exists(destFolder))
+        var musicFolder = rootFolder.Replace("~", userProfile);
+        var relative = Path.GetRelativePath(musicFolder, path);
+        if (relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative))
         {
-            Directory.CreateDirectory(destFolder);
+            relative = Path.GetFileName(path);
         }
 
-        File.Move(path, Path.Combine(destFolder, Path.GetFileName(path)));
+        var destination = Path.Combine(musicFolder, ".deleted", relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        if (File.Exists(destination))
+        {
+            destination = Path.Combine(
+                Path.GetDirectoryName(destination)!,
+                $"{Path.GetFileNameWithoutExtension(destination)}-{DateTime.UtcNow:yyyyMMddHHmmss}{Path.GetExtension(destination)}");
+        }
+
+        File.Move(path, destination);
     }
 }
