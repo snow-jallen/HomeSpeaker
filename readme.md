@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/snow-jallen/homespeaker/master/inst
 
 The installer asks whether to enable the AirPlay receiver and whether to set up a full-screen Chromium kiosk. It then:
 
-- creates `/opt/homespeaker` with the compose file and a `.env`
+- creates `/opt/homespeaker` with the compose file, a `.env`, and `homespeaker.env` for optional settings and API keys (a commented-out template, readable only by you, mode 600)
 - creates your `music` folder (in the home directory of the user who ran `sudo`)
 - starts the containers and waits for the health check
 - advertises the speaker on your network over mDNS (Avahi, `_homespeaker._tcp`) so the iOS app can find it
@@ -59,7 +59,7 @@ Everything else is configured on the `/settings` page, which saves to the databa
 
 An environment variable always wins, even when it is empty, and the settings page shows such a setting as locked. In an env file, write each `:` in a key as `__` (`Immich:BaseUrl` becomes `Immich__BaseUrl`).
 
-For environment variables, copy `homespeaker.env.example` to `/opt/homespeaker/homespeaker.env`, edit it, and run `cd /opt/homespeaker && sudo docker compose up -d`. The file is optional. To keep it somewhere else, set `HOMESPEAKER_ENV_FILE` in `.env`.
+For environment variables, edit `/opt/homespeaker/homespeaker.env` (the installer creates it from `homespeaker.env.example`) and run `cd /opt/homespeaker && sudo docker compose up -d`. The file is optional. It can hold API keys, so keep it readable only by you; if you create it yourself, use `sudo install -m 600 -o "$USER" -g "$(id -gn)" /dev/null /opt/homespeaker/homespeaker.env`, not a plain copy. To keep it somewhere else, set `HOMESPEAKER_ENV_FILE` in `.env`.
 
 ### Admin PIN
 
@@ -72,6 +72,8 @@ Add `Admin__ResetPin=true` to `/opt/homespeaker/homespeaker.env` and run `cd /op
 ## Music and photos
 
 **Music.** Copy MP3s into the `music` folder (`MUSIC_DIR` in `/opt/homespeaker/.env`, `~/music` by default). The library rescans by itself when files change. Songs without embedded cover art show up on the `/album-art` page (also in the menu), grouped by album: it looks up covers on iTunes, MusicBrainz and Deezer, and embeds one in the MP3s only after you pick it and press Apply. If the tags don't find the right cover, search your own words, paste an image link, or paste, drop or choose an image of your own (any format your browser shows, GIF included; it's saved as a JPEG). Hide a group you don't want to fix, and it stays hidden. To use a network share, mount it (for example with `/etc/fstab`) and point `MUSIC_DIR` at the mount. The folder also holds the database, the photo cache and `.keys` (which keeps sign-ins valid across restarts), so it must be writable and is worth backing up.
+
+Treat the music folder as private. The database `HomeSpeaker.db` stores the API keys and tokens you enter on the settings page (for example Govee and Immich) in plain text, and `.keys` holds the keys that sign the admin cookie: anyone who can read them can use your accounts or sign in as admin. Don't share the folder (or a parent of it) over SMB or NFS to people or devices you don't trust, not even read-only; share a separate folder of MP3s instead, or exclude `HomeSpeaker.db*` and `.keys`.
 
 **Photos.** The ambient slideshow starts on a kiosk after `Ambient:IdleSeconds` without a touch. `Photos:Source` chooses where pictures come from:
 
@@ -151,13 +153,17 @@ systemctl list-timers homespeaker-update.timer
 sudo systemctl start homespeaker-update.service
 ```
 
+Images are only published after the unit tests pass, and are rebuilt every week on the latest .NET 10 and Ubuntu security updates, so the nightly update also keeps the runtime patched. Each image carries a build provenance attestation; to check that an image was built by this repository's GitHub Actions: `gh attestation verify oci://ghcr.io/snow-jallen/homespeaker:latest --repo snow-jallen/HomeSpeaker`.
+
 To stay on a fixed version, set `HOMESPEAKER_IMAGE` in `/opt/homespeaker/.env` to a tag, for example `ghcr.io/snow-jallen/homespeaker:2026.10.22`. Builds from `master` are tagged `YYYY.M.D-<sha>` (see the repository's GitHub Packages page for the available tags); plain date tags like `2026.10.22` exist only for pushed release tags. To turn automatic updates off, run `sudo systemctl disable --now homespeaker-update.timer`. To update by hand: `cd /opt/homespeaker && sudo docker compose pull && sudo docker compose up -d`.
+
+The nightly update refreshes the images, not `/opt/homespeaker/docker-compose.yml`. To pick up changes to the compose file (such as log rotation or container hardening), run the installer again: it replaces the compose file and leaves `.env` and `homespeaker.env` alone.
 
 ## HTTPS (optional)
 
 The default install is plain HTTP on your home network. The HTTPS overlay adds port 443 with a certificate you provide:
 
-1. Put a PFX file with no password at `<some folder>/certificate.pfx` (for example from `tailscale cert` plus `openssl pkcs12 -export`).
+1. Put a PFX file with no password at `<some folder>/certificate.pfx` (for example from `tailscale cert` plus `openssl pkcs12 -export`). It holds the private key unencrypted, so make it readable only by uid 1000, the container's user: `chmod 600 certificate.pfx` (owned by your first user).
 2. In `/opt/homespeaker/.env`, set `CERT_DIR` to that folder and `COMPOSE_FILE=docker-compose.yml:docker-compose.https.yml`.
 3. Download the overlay next to the compose file: `sudo curl -fsSL -o /opt/homespeaker/docker-compose.https.yml https://raw.githubusercontent.com/snow-jallen/homespeaker/master/docker-compose.https.yml`
 4. Run `cd /opt/homespeaker && sudo docker compose up -d`.
@@ -166,7 +172,7 @@ Setting `COMPOSE_FILE` in `.env` matters: the nightly update runs plain `docker 
 
 ## Telemetry (optional)
 
-An Aspire Dashboard container can show logs, traces and metrics. Add `telemetry` to `COMPOSE_PROFILES` in `.env` (for example `COMPOSE_PROFILES=airplay,telemetry`), set `OTEL_EXPORTER_OTLP_ENDPOINT=http://aspire-dashboard:18889` in `homespeaker.env` (the env file, not `.env`), and run `docker compose up -d`. The dashboard is on port 18888. It has no login, so only use it on a trusted network.
+An Aspire Dashboard container can show logs, traces and metrics. Add `telemetry` to `COMPOSE_PROFILES` in `.env` (for example `COMPOSE_PROFILES=airplay,telemetry`), set `OTEL_EXPORTER_OTLP_ENDPOINT=http://aspire-dashboard:18889` in `homespeaker.env` (the env file, not `.env`), and run `docker compose up -d`. The dashboard has no login, so it only listens on the Pi itself, at `http://localhost:18888` (so the app's `/aspire` page only works in a browser on the Pi). From another computer, tunnel to it with `ssh -L 18888:localhost:18888 <user>@<pi-name>.local` and open `http://localhost:18888`.
 
 ## Developer quick start
 
