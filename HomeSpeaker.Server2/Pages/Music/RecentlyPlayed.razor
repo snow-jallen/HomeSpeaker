@@ -1,7 +1,7 @@
 @page "/recently-played"
 @using HomeSpeaker.Server2.Models
 @using System.Globalization
-@inject HttpClient Http
+@inject HomeSpeaker.Server2.Services.PlayHistory.RecentlyPlayedService RecentlyPlayedService
 @inject TimeProvider Time
 @inject ILogger<RecentlyPlayed> Logger
 
@@ -97,15 +97,15 @@
     {
         try
         {
-            var response = await Http.GetFromJsonAsync<List<RecentSongDto>>("/api/music/recently-played?limit=40") ?? [];
-            rows = RecentPlays.Collapse(response.Select(s => (new SongViewModel
+            var plays = await RecentlyPlayedService.GetAsync(40, CancellationToken.None);
+            rows = RecentPlays.Collapse(plays.Select(s => (new SongViewModel
             {
                 SongId = s.SongId,
                 Name = s.Name,
-                Path = s.Path,
+                Path = s.Path ?? "",
                 Album = s.Album ?? "",
                 Artist = s.Artist ?? "",
-            }, s.PlayedAt)));
+            }, (DateTime?)s.PlayedAt.UtcDateTime)));
             loadFailed = false;
             expandedIndex = null;
         }
@@ -114,17 +114,5 @@
             Logger.LogError(ex, "Error loading recently played songs");
             loadFailed = true;
         }
-    }
-
-    private sealed class RecentSongDto
-    {
-        public int SongId { get; set; }
-        public string Name { get; set; } = "";
-        public string Path { get; set; } = "";
-        public string? Album { get; set; }
-        public string? Artist { get; set; }
-
-        /// <summary>When it was played (UTC). Older servers don't send it, so it may be missing.</summary>
-        public DateTime? PlayedAt { get; set; }
     }
 }

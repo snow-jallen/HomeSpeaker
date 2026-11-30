@@ -7,13 +7,14 @@ namespace HomeSpeaker.Server2.Services.PlayHistory;
 /// The songs the speaker played most recently (from the <c>Impressions</c> play history), matched to the library by
 /// path. Plays of songs no longer in the library are left out.
 /// </summary>
-public sealed class RecentlyPlayedService(MusicContext db, Mp3Library library)
+public sealed class RecentlyPlayedService(IDbContextFactory<MusicContext> dbFactory, Mp3Library library)
 {
     public const int MaxLimit = 200;
 
     public async Task<IReadOnlyList<RecentlyPlayedItem>> GetAsync(int limit, CancellationToken cancellationToken)
     {
         var take = Math.Clamp(limit, 1, MaxLimit);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var plays = await db.Impressions
             .AsNoTracking()
             .OrderByDescending(i => i.Timestamp)

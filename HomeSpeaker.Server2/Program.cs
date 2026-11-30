@@ -51,14 +51,6 @@ builder.Services.AddRazorComponents()
         // reconnects within seconds, and the circuit watchdog reloads it otherwise, so a few minutes is plenty.
         options.DisconnectedCircuitRetentionPeriod = TimeSpan.FromMinutes(3);
     });
-builder.Services.AddScoped(sp =>
-{
-    var navigationManager = sp.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
-    return new HttpClient
-    {
-        BaseAddress = new Uri(navigationManager.BaseUri)
-    };
-});
 // Persist data-protection keys on the media volume so redeploys keep admin cookies and antiforgery tokens valid.
 builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(builder.Configuration[ConfigKeys.MediaFolder] ?? throw new MissingConfigException(ConfigKeys.MediaFolder), ".keys")))
