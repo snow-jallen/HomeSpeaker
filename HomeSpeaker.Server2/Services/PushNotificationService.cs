@@ -14,6 +14,9 @@ public sealed class PushNotificationService
     private const string TemperatureAlertKey = "temperature-window-state";
     private const string BloodSugarAlertKey = "blood-sugar-status";
 
+    /// <summary>How long readings may be missing or old before a "stale" or "data unavailable" alert.</summary>
+    public static readonly TimeSpan BloodSugarUnavailableAfter = TimeSpan.FromMinutes(20);
+
     private readonly MusicContext dbContext;
     private readonly IPushNotificationSender sender;
     private readonly PushNotificationOptions options;
@@ -161,7 +164,7 @@ public sealed class PushNotificationService
         => notifyAsync(buildTemperatureAlert(status, temperatureUnit), device => device.TemperatureAlertsEnabled, cancellationToken);
 
     public Task NotifyBloodSugarStatusAsync(BloodSugarStatus status, CancellationToken cancellationToken = default)
-        => notifyAsync(buildBloodSugarAlert(status), device => device.BloodSugarAlertsEnabled, cancellationToken);
+        => notifyAsync(buildBloodSugarAlert(status, timeProvider.GetUtcNow().UtcDateTime), device => device.BloodSugarAlertsEnabled, cancellationToken);
 
     private async Task notifyAsync(PushAlertDefinition? alert, Func<PushNotificationDevice, bool> isEligible, CancellationToken cancellationToken)
     {
@@ -302,22 +305,40 @@ public sealed class PushNotificationService
             body);
     }
 
-    private static PushAlertDefinition buildBloodSugarAlert(BloodSugarStatus status)
+    /// <summary>
+    /// The alert for a blood sugar status, or null to leave the current alert state alone. Missing or old data only
+    /// alerts after <see cref="BloodSugarUnavailableAfter"/>: a short NightScout or Wi-Fi blip must neither alert nor
+    /// reset a "low" state (which would send "low" again once readings return).
+    /// </summary>
+    private static PushAlertDefinition? buildBloodSugarAlert(BloodSugarStatus status, DateTime utcNow)
     {
         if (status.CurrentReading?.Sgv is not { } sgv)
         {
-            return status.IsStale
-                ? new PushAlertDefinition(BloodSugarAlertKey, "no-data", "Blood sugar data unavailable", "HomeSpeaker could not load a recent blood sugar reading.")
-                : new PushAlertDefinition(BloodSugarAlertKey, string.Empty, string.Empty, string.Empty, IsCleared: true);
+            if (!status.IsStale)
+            {
+                return new PushAlertDefinition(BloodSugarAlertKey, string.Empty, string.Empty, string.Empty, IsCleared: true);
+            }
+
+            // Without a reading, LastUpdated is when the readings went missing.
+            var missingFor = utcNow - asUtc(status.LastUpdated);
+            return missingFor >= BloodSugarUnavailableAfter
+                ? new PushAlertDefinition(BloodSugarAlertKey, "no-data", "Blood sugar data unavailable", $"HomeSpeaker has had no blood sugar reading for {formatAge(missingFor)}.")
+                : null;
         }
 
-        if (status.IsStale)
+        if (status.TimeSinceLastReading >= BloodSugarUnavailableAfter)
         {
             return new PushAlertDefinition(
                 BloodSugarAlertKey,
                 "stale",
                 "Blood sugar reading is stale",
                 $"Last reading was {formatAge(status.TimeSinceLastReading)} ago.");
+        }
+
+        if (status.IsStale)
+        {
+            // A reading a little past fresh, or a fetch that just failed: wait and see rather than re-judge an old number.
+            return null;
         }
 
         var stateKey = sgv switch
@@ -352,6 +373,8 @@ public sealed class PushNotificationService
             title,
             $"{sgv:F0} mg/dL, {trend}, {formatAge(status.TimeSinceLastReading)} ago.");
     }
+
+    private static DateTime asUtc(DateTime value) => value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value;
 
     private static string formatAge(TimeSpan age)
     {

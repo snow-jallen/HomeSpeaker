@@ -6,8 +6,6 @@ public static class BloodSugarEndpoints
 {
     public static IEndpointRouteBuilder MapBloodSugarApi(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/ns", (IConfiguration config) => config["NIGHTSCOUT_URL"] ?? string.Empty);
-
         // Blood Sugar API endpoint
         app.MapGet("/api/bloodsugar", async (IBloodSugarService bloodSugarService, CancellationToken cancellationToken) =>
         {

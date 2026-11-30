@@ -55,7 +55,13 @@ public sealed class PhotoLibrary
     /// videos sized to keep the album's video-to-photo ratio. Videos are never cached, so without sampling an
     /// album with many videos would drown out the photos.
     /// </summary>
-    public void Reload()
+    public void Reload() => Reload(excluding: null);
+
+    /// <summary>
+    /// <see cref="Reload()"/>, leaving out the cached photos in <paramref name="excluding"/>: the sync drops the ones it
+    /// is about to delete from the slide order first, so the slideshow is never handed a photo whose file is gone.
+    /// </summary>
+    public void Reload(IReadOnlySet<string>? excluding)
     {
         var hidden = store.LoadHidden();
         var manifest = store.LoadManifest();
@@ -63,7 +69,7 @@ public sealed class PhotoLibrary
         var albumImageCount = manifest.Count - albumVideoCount;
 
         var visible = manifest
-            .Where(p => !p.IsVideo && !hidden.Contains(p.AssetId) && store.HasImage(p.AssetId))
+            .Where(p => !p.IsVideo && !hidden.Contains(p.AssetId) && excluding?.Contains(p.AssetId) != true && store.HasImage(p.AssetId))
             .GroupBy(p => p.AssetId, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         var tall = visible.Keys.Where(isTall).ToHashSet(StringComparer.Ordinal);

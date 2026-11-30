@@ -11,13 +11,15 @@ public sealed class AnchorFeedSender : BackgroundService
     private readonly HttpAnchorFeed feed;
     private readonly AnchorFeedSignal signal;
     private readonly AnchorChangeNotifier notifier;
+    private readonly IConfiguration configuration;
     private readonly TimeProvider timeProvider;
     private readonly ILogger<AnchorFeedSender> logger;
     private readonly SemaphoreSlim wake = new(0);
 
-    public AnchorFeedSender(IServiceScopeFactory scopeFactory, HttpAnchorFeed feed, AnchorFeedSignal signal, AnchorChangeNotifier notifier, TimeProvider timeProvider, ILogger<AnchorFeedSender> logger)
+    public AnchorFeedSender(IServiceScopeFactory scopeFactory, HttpAnchorFeed feed, AnchorFeedSignal signal, AnchorChangeNotifier notifier, IConfiguration configuration, TimeProvider timeProvider, ILogger<AnchorFeedSender> logger)
     {
         this.scopeFactory = scopeFactory;
+        this.configuration = configuration;
         this.feed = feed;
         this.signal = signal;
         this.notifier = notifier;
@@ -38,10 +40,7 @@ public sealed class AnchorFeedSender : BackgroundService
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                if (feed.IsConfigured)
-                {
-                    await sendAsync(stoppingToken);
-                }
+                await sendAsync(stoppingToken);
 
                 await wake.WaitAsync(interval, stoppingToken);
             }
@@ -62,6 +61,12 @@ public sealed class AnchorFeedSender : BackgroundService
     {
         try
         {
+            // Always registered: idles unless anchors are on and a feed is set, checked on every pass.
+            if (!FeatureFlags.AnchorsEnabled(configuration) || !feed.IsConfigured)
+            {
+                return;
+            }
+
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<MusicContext>();
             if (await AnchorFeedOutbox.SendDueAsync(db, feed, timeProvider, stoppingToken, logger) > 0)

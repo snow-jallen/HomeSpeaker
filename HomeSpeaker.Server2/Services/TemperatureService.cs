@@ -5,6 +5,11 @@ using Microsoft.Extensions.Caching.Memory;
 
 namespace HomeSpeaker.Server2.Services;
 
+/// <summary>
+/// Room temperatures from the Govee cloud API. The base URL and API key are read on every request, so a settings
+/// change applies without a restart. Status and diagnostics are cached and fetched by one caller at a time, because
+/// every fetch costs one Govee call per sensor against the account's daily quota.
+/// </summary>
 public sealed class TemperatureService : ITemperatureService
 {
     private readonly HttpClient httpClient;
@@ -15,8 +20,10 @@ public sealed class TemperatureService : ITemperatureService
 
     private const string CacheKey = "temperature-status";
     private const string DiagnosticsCacheKey = "temperature-diagnostics";
+    private const string ApiKeyHeader = "Govee-API-Key";
     private static readonly TimeSpan diagnosticsCacheExpiration = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan cacheExpiration = TimeSpan.FromMinutes(2);
+    private static int missingApiKeyLogged;
 
     public TemperatureService(HttpClient httpClient, IConfiguration configuration, ILogger<TemperatureService> logger, IMemoryCache cache, TimeProvider timeProvider)
     {
@@ -25,49 +32,29 @@ public sealed class TemperatureService : ITemperatureService
         this.logger = logger;
         this.cache = cache;
         this.timeProvider = timeProvider;
-
-        // Configure the HttpClient for Govee API
-        var apiBaseUrl = this.configuration["Temperature:ApiBaseUrl"];
-        var apiKey = this.configuration["Temperature:ApiKey"];
-
-        this.logger.LogInformation("Initializing TemperatureService with API Base URL: {ApiBaseUrl}", apiBaseUrl ?? "Not Set");
-        if (!string.IsNullOrEmpty(apiBaseUrl))
-        {
-            this.httpClient.BaseAddress = new Uri(apiBaseUrl);
-        }
-
-        if (!string.IsNullOrEmpty(apiKey))
-        {
-            this.httpClient.DefaultRequestHeaders.Add("Govee-API-Key", apiKey);
-            this.logger.LogInformation("Govee API Key configured successfully");
-        }
-        else
-        {
-            this.logger.LogWarning("Govee API Key not configured. Temperature monitoring will use default values. To enable real temperature monitoring, add 'Temperature:ApiKey' to your configuration.");
-        }
     }
 
     public async Task<List<Device>> GetDevicesAsync(CancellationToken cancellationToken = default)
     {
-        // Check if API key is configured
-        var apiKey = configuration["Temperature:ApiKey"];
-        if (string.IsNullOrEmpty(apiKey))
+        if (goveeRequest(HttpMethod.Get, "user/devices") is not { } request)
         {
-            logger.LogWarning("Govee API key not configured. Temperature monitoring will use default values.");
             return [];
         }
 
         try
         {
-            logger.LogInformation("Fetching devices from Govee API...");
-            var response = await httpClient.GetAsync("user/devices", cancellationToken);
-            response.EnsureSuccessStatusCode();
-            var json = await response.Content.ReadAsStringAsync(cancellationToken);
-            logger.LogInformation("Received response from Govee API: {Response}", json);
-            var data = JsonSerializer.Deserialize<DeviceResponse>(json);
-            return data?.Data ?? [];
+            using (request)
+            {
+                logger.LogDebug("Fetching devices from Govee API...");
+                using var response = await httpClient.SendAsync(request, cancellationToken);
+                response.EnsureSuccessStatusCode();
+                var json = await response.Content.ReadAsStringAsync(cancellationToken);
+                logger.LogDebug("Received response from Govee API: {Response}", json);
+                var data = JsonSerializer.Deserialize<DeviceResponse>(json);
+                return data?.Data ?? [];
+            }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger.LogError(ex, "Failed to fetch devices from Govee API");
             // Return empty list if API is not available
@@ -75,28 +62,51 @@ public sealed class TemperatureService : ITemperatureService
         }
     }
 
+    /// <summary>A request to the Govee API with the key attached, or null (logged once) when the URL or key is missing.</summary>
+    private HttpRequestMessage? goveeRequest(HttpMethod method, string relativePath)
+    {
+        var apiBaseUrl = configuration["Temperature:ApiBaseUrl"];
+        var apiKey = configuration["Temperature:ApiKey"];
+        if (string.IsNullOrEmpty(apiKey) ||
+            string.IsNullOrEmpty(apiBaseUrl) ||
+            !Uri.TryCreate(apiBaseUrl.EndsWith('/') ? apiBaseUrl : apiBaseUrl + "/", UriKind.Absolute, out var baseUri))
+        {
+            if (Interlocked.Exchange(ref missingApiKeyLogged, 1) == 0)
+            {
+                logger.LogWarning("Govee API URL or key not configured, so there are no Govee temperature readings. Set Temperature:ApiBaseUrl and Temperature:ApiKey to enable them.");
+            }
+
+            return null;
+        }
+
+        var request = new HttpRequestMessage(method, new Uri(baseUri, relativePath));
+        request.Headers.Add(ApiKeyHeader, apiKey);
+        return request;
+    }
+
     private async Task<DeviceStatePayload?> getDeviceStateAsync(Device device, CancellationToken cancellationToken)
     {
-        var apiKey = configuration["Temperature:ApiKey"];
-        if (string.IsNullOrEmpty(apiKey))
+        if (goveeRequest(HttpMethod.Post, "device/state") is not { } request)
         {
-            logger.LogWarning("Govee API key not configured; no reading for device {DeviceName}.", device.DeviceName);
             return null;
         }
 
         try
         {
-            logger.LogInformation("Fetching state for device: {DeviceName} ({DeviceId})", device.DeviceName, device.DeviceId);
-            var payload = new
+            using (request)
             {
-                requestId = Guid.NewGuid().ToString(),
-                payload = new { sku = device.Sku, device = device.DeviceId }
-            };
-            var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            var response = await httpClient.PostAsync("device/state", content, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
-            return JsonSerializer.Deserialize<DeviceStateResponse>(responseJson)?.Payload;
+                logger.LogDebug("Fetching state for device: {DeviceName} ({DeviceId})", device.DeviceName, device.DeviceId);
+                var payload = new
+                {
+                    requestId = Guid.NewGuid().ToString(),
+                    payload = new { sku = device.Sku, device = device.DeviceId }
+                };
+                request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+                using var response = await httpClient.SendAsync(request, cancellationToken);
+                response.EnsureSuccessStatusCode();
+                var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
+                return JsonSerializer.Deserialize<DeviceStateResponse>(responseJson)?.Payload;
+            }
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -107,31 +117,24 @@ public sealed class TemperatureService : ITemperatureService
 
     public async Task<TemperatureStatus> GetTemperatureStatusAsync(CancellationToken cancellationToken = default)
     {
-        // Try to get cached value
-        if (cache.TryGetValue(CacheKey, out TemperatureStatus? cachedValue))
+        var status = await cache.GetOrFetchAsync(
+            CacheKey,
+            async ct =>
+            {
+                logger.LogDebug("Temperature cache miss, fetching fresh data...");
+                var fresh = await getTemperatureStatusInternalAsync(ct);
+                fresh.LastCachedAt = timeProvider.GetUtcNow().UtcDateTime;
+                return fresh;
+            },
+            _ => cacheExpiration,
+            cancellationToken: cancellationToken);
+
+        if (logger.IsEnabled(LogLevel.Debug))
         {
-            logger.LogInformation("Returning cached temperature status: {TemperatureData}", JsonSerializer.Serialize(cachedValue));
-            return cachedValue!;
+            logger.LogDebug("Temperature status: {TemperatureData}", JsonSerializer.Serialize(status));
         }
 
-        // Cache miss, fetch new data
-        logger.LogInformation("Temperature cache miss, fetching fresh data...");
-        var temperatureStatus = await getTemperatureStatusInternalAsync(cancellationToken);
-
-        // Set cache timestamp
-        temperatureStatus.LastCachedAt = timeProvider.GetUtcNow().UtcDateTime;
-
-        // Cache the result with absolute expiration
-        var cacheOptions = new MemoryCacheEntryOptions
-        {
-            AbsoluteExpirationRelativeToNow = cacheExpiration,
-            Priority = CacheItemPriority.Normal
-        };
-
-        cache.Set(CacheKey, temperatureStatus, cacheOptions);
-        logger.LogInformation("Temperature data cached for {Minutes} minutes", cacheExpiration.TotalMinutes);
-
-        return temperatureStatus;
+        return status;
     }
 
     /// <summary>
@@ -171,13 +174,11 @@ public sealed class TemperatureService : ITemperatureService
     /// What each matched sensor reports, plus the devices no room claimed. Never includes the API key or device ids.
     /// Cached briefly, because it costs one Govee call per sensor and the account has a request quota.
     /// </summary>
-    public async Task<SensorDiagnosticsReport> GetSensorDiagnosticsAsync(CancellationToken cancellationToken = default)
-    {
-        if (cache.TryGetValue(DiagnosticsCacheKey, out SensorDiagnosticsReport? cached) && cached is not null)
-        {
-            return cached;
-        }
+    public Task<SensorDiagnosticsReport> GetSensorDiagnosticsAsync(CancellationToken cancellationToken = default) =>
+        cache.GetOrFetchAsync(DiagnosticsCacheKey, buildSensorDiagnosticsAsync, _ => diagnosticsCacheExpiration, cancellationToken: cancellationToken);
 
+    private async Task<SensorDiagnosticsReport> buildSensorDiagnosticsAsync(CancellationToken cancellationToken)
+    {
         var devices = await GetDevicesAsync(cancellationToken);
         var rooms = TemperatureDeviceMatcher.EffectiveRooms(devices, TemperatureRoomConfig.FromConfiguration(configuration).Rooms);
         var deviceMap = TemperatureDeviceMatcher.Match(devices, rooms);
@@ -206,13 +207,11 @@ public sealed class TemperatureService : ITemperatureService
             .Where(d => !claimed.Contains(d.DeviceId))
             .Select(d => new UnmatchedDevice { Name = d.DeviceName, Sku = d.Sku }));
 
-        cache.Set(DiagnosticsCacheKey, report, diagnosticsCacheExpiration);
         return report;
     }
 
     private async Task<TemperatureStatus> getTemperatureStatusInternalAsync(CancellationToken cancellationToken = default)
     {
-        logger.LogInformation("Getting temperature status...");
         var settings = TemperatureRoomConfig.FromConfiguration(configuration);
         var devices = await GetDevicesAsync(cancellationToken);
 

@@ -38,7 +38,29 @@ public sealed class PhotoCacheStore
 
     public IReadOnlyList<PhotoEntry> LoadManifest() => readJson<List<PhotoEntry>>(ManifestFile) ?? [];
 
-    public void SaveManifest(IReadOnlyList<PhotoEntry> entries) => writeJsonAtomic(ManifestFile, entries);
+    /// <summary>
+    /// Writes the manifest, unless the file already holds exactly these entries (the usual sync: the album didn't
+    /// change), which spares the SD card a rewrite of the whole album index. Returns whether it wrote.
+    /// </summary>
+    public bool SaveManifest(IReadOnlyList<PhotoEntry> entries)
+    {
+        var text = JsonSerializer.Serialize(entries, json);
+        var path = Path.Combine(RootPath, ManifestFile);
+        try
+        {
+            if (File.Exists(path) && string.Equals(File.ReadAllText(path), text, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        catch (IOException ex)
+        {
+            logger.LogDebug(ex, "Could not read {File} to compare; rewriting it", path);
+        }
+
+        writeTextAtomic(ManifestFile, text);
+        return true;
+    }
 
     public bool HasImage(string assetId) => IsValidAssetId(assetId) && File.Exists(imagePath(assetId));
 
@@ -361,11 +383,13 @@ public sealed class PhotoCacheStore
         }
     }
 
-    private void writeJsonAtomic<T>(string fileName, T value)
+    private void writeJsonAtomic<T>(string fileName, T value) => writeTextAtomic(fileName, JsonSerializer.Serialize(value, json));
+
+    private void writeTextAtomic(string fileName, string text)
     {
         var path = Path.Combine(RootPath, fileName);
         var tempPath = path + ".tmp";
-        File.WriteAllText(tempPath, JsonSerializer.Serialize(value, json));
+        File.WriteAllText(tempPath, text);
         File.Move(tempPath, path, overwrite: true);
     }
 

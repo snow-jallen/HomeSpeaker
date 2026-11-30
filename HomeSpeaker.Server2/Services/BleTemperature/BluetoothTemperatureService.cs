@@ -52,32 +52,45 @@ public sealed class BluetoothTemperatureService : ITemperatureService
             return buildLocal();
         }
 
-        if (cache.TryGetValue(RemoteCacheKey, out TemperatureStatus? cached) && cached is not null)
+        // One request to the hub at a time: pages that miss together share its answer. A failure isn't cached under
+        // the status key, but HubDownKey makes the callers queued behind it skip the hub instead of each timing out.
+        var status = await cache.GetOrFetchAsync(
+            RemoteCacheKey,
+            ct => fetchFromHubAsync(hub, ct),
+            fetched => fetched is null ? TimeSpan.Zero : remoteCacheFor,
+            cancellationToken: cancellationToken);
+        if (status is not null)
         {
-            return cached;
-        }
-
-        if (!cache.TryGetValue(HubDownKey, out _))
-        {
-            try
-            {
-                using var client = httpClientFactory.CreateClient(HubClient);
-                var status = await client.GetFromJsonAsync<TemperatureStatus>(new Uri(hub, "api/temperature"), cancellationToken)
-                    ?? throw new InvalidOperationException("The hub sent no temperature status.");
-                cache.Set(RemoteCacheKey, status, remoteCacheFor);
-                cache.Set(LastHubStatusKey, status);
-                return status;
-            }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException && !cancellationToken.IsCancellationRequested)
-            {
-                logger.LogWarning("Temperature hub {Hub} unavailable ({Error}); showing its last rooms or this speaker's own readings.", hub, ex.Message);
-                cache.Set(HubDownKey, true, remoteCacheFor);
-            }
+            return status;
         }
 
         return cache.TryGetValue(LastHubStatusKey, out TemperatureStatus? last) && last is not null
             ? HubStatusFallback.Age(last, timeProvider.GetUtcNow().UtcDateTime)
             : buildLocal();
+    }
+
+    /// <summary>The hub's status, or null while it is (remembered as) unreachable.</summary>
+    private async Task<TemperatureStatus?> fetchFromHubAsync(Uri hub, CancellationToken cancellationToken)
+    {
+        if (cache.TryGetValue(HubDownKey, out _))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var client = httpClientFactory.CreateClient(HubClient);
+            var status = await client.GetFromJsonAsync<TemperatureStatus>(new Uri(hub, "api/temperature"), cancellationToken)
+                ?? throw new InvalidOperationException("The hub sent no temperature status.");
+            cache.Set(LastHubStatusKey, status);
+            return status;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException && !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("Temperature hub {Hub} unavailable ({Error}); showing its last rooms or this speaker's own readings.", hub, ex.Message);
+            cache.Set(HubDownKey, true, remoteCacheFor);
+            return null;
+        }
     }
 
     public Task<SensorDiagnosticsReport> GetSensorDiagnosticsAsync(CancellationToken cancellationToken = default)

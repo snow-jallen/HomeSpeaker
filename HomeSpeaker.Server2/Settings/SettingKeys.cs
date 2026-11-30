@@ -89,25 +89,18 @@ public static class SettingKeys
     ];
 
     /// <summary>
-    /// True for keys that are only read when HomeSpeaker starts (the photo source and Immich client, the feature
-    /// modules that register endpoints and workers), so a change needs a restart to apply.
+    /// True for keys that are only read when HomeSpeaker starts, so a change needs a restart to apply: the photo
+    /// source (the <c>IPhotoSource</c> singleton and the video prefetcher pick it once) and every <c>Immich:*</c> key
+    /// (bound once into <c>IOptions&lt;ImmichOptions&gt;</c>, the Immich HttpClient's base address and key, the photo
+    /// library's cache size and slide length). Everything else is read per request or per worker tick: feature
+    /// endpoints are always mapped and gated per request, and the feature workers check their flag on each pass.
     /// </summary>
     public static bool RequiresRestart(string key)
     {
         ArgumentNullException.ThrowIfNull(key);
         return key.StartsWith("Immich:", StringComparison.OrdinalIgnoreCase)
-            || restartKeys.Contains(key);
+            || string.Equals(key, PhotoSource, StringComparison.OrdinalIgnoreCase);
     }
-
-    private static readonly HashSet<string> restartKeys = new(StringComparer.OrdinalIgnoreCase)
-    {
-        PhotoSource,
-        NightscoutUrl,
-        TemperatureApiBaseUrl,
-        TemperatureApiKey,
-        TemperatureSource,
-        Anchors,
-    };
 
     /// <summary>Keys that must be whole numbers of at least 1.</summary>
     public static IReadOnlySet<string> PositiveIntegers { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

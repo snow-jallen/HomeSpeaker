@@ -17,6 +17,8 @@ public sealed class ForecastService : IForecastService
     private static int missingCoordinatesLogged;
     private const string CacheKey = "forecast-status";
     private static readonly TimeSpan cacheExpiration = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan retryAfterFailure = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan lastGoodFor = TimeSpan.FromHours(6);
     private static readonly JsonSerializerOptions jsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     public ForecastService(HttpClient httpClient, IConfiguration configuration, ILogger<ForecastService> logger, IMemoryCache cache, TimeProvider timeProvider)
@@ -28,57 +30,69 @@ public sealed class ForecastService : IForecastService
         this.timeProvider = timeProvider;
     }
 
-    public async Task<ForecastStatus> GetForecastStatusAsync(CancellationToken cancellationToken = default)
+    /// <summary>
+    /// The forecast for the configured location, cached for 30 minutes and fetched by one caller at a time. When
+    /// Open-Meteo fails, the last good forecast (up to 6 hours old) is served; without one, a status with
+    /// <see cref="ForecastStatus.Error"/>. Either is reused for a minute so a down API isn't asked by every page.
+    /// </summary>
+    public Task<ForecastStatus> GetForecastStatusAsync(CancellationToken cancellationToken = default) =>
+        cache.GetOrFetchAsync(
+            cacheKey(),
+            fetchAsync,
+            // An error, or a fallback (older LastUpdated than LastCachedAt), is kept only briefly.
+            status => status.Error is null && status.LastCachedAt == status.LastUpdated ? cacheExpiration : retryAfterFailure,
+            cancellationToken: cancellationToken);
+
+    private async Task<ForecastStatus> fetchAsync(CancellationToken cancellationToken)
     {
-        // Try to get cached value
-        if (cache.TryGetValue(CacheKey, out ForecastStatus? cachedValue))
-        {
-            logger.LogInformation("Returning cached forecast status");
-            return cachedValue!;
-        }
-
-        // Cache miss, fetch new data
-        logger.LogInformation("Forecast cache miss, fetching fresh data...");
-
-        ForecastStatus forecastStatus;
+        logger.LogDebug("Forecast cache miss, fetching fresh data...");
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var lastGoodKey = cacheKey() + "|last-good";
         try
         {
-            forecastStatus = await getForecastStatusInternalAsync(cancellationToken);
+            var forecastStatus = await getForecastStatusInternalAsync(cancellationToken);
+            forecastStatus.LastCachedAt = forecastStatus.LastUpdated = now;
+            cache.Set(lastGoodKey, forecastStatus, lastGoodFor);
+            return forecastStatus;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // Surface the failure honestly instead of caching placeholder data.
-            // Not cached, so the next request retries rather than showing a stale error for 30 minutes.
+            // Surface the failure honestly instead of placeholder data: a recent real forecast, or an error.
+            if (cache.TryGetValue(lastGoodKey, out ForecastStatus? lastGood) && lastGood is not null)
+            {
+                logger.LogWarning("Failed to fetch forecast data ({Error}); showing the forecast from {LastUpdated:O}", ex.Message, lastGood.LastUpdated);
+                return new ForecastStatus
+                {
+                    TonightLow = lastGood.TonightLow,
+                    TodayHigh = lastGood.TodayHigh,
+                    TomorrowHigh = lastGood.TomorrowHigh,
+                    Hourly = lastGood.Hourly,
+                    TimeZoneId = lastGood.TimeZoneId,
+                    LastUpdated = lastGood.LastUpdated,
+                    LastCachedAt = now,
+                };
+            }
+
             logger.LogError(ex, "Failed to fetch forecast data");
             return new ForecastStatus
             {
-                LastUpdated = timeProvider.GetUtcNow().UtcDateTime,
+                LastUpdated = now,
+                LastCachedAt = now,
                 Error = ex.Message
             };
         }
-
-        // Set cache timestamp
-        forecastStatus.LastCachedAt = timeProvider.GetUtcNow().UtcDateTime;
-
-        // Cache the result with absolute expiration
-        var cacheOptions = new MemoryCacheEntryOptions
-        {
-            AbsoluteExpirationRelativeToNow = cacheExpiration,
-            Priority = CacheItemPriority.Normal
-        };
-
-        cache.Set(CacheKey, forecastStatus, cacheOptions);
-        logger.LogInformation("Forecast data cached for {Minutes} minutes", cacheExpiration.TotalMinutes);
-
-        return forecastStatus;
     }
+
+    /// <summary>Keyed by the coordinates, so a location changed in settings is fetched at once.</summary>
+    private string cacheKey() =>
+        $"{CacheKey}|{configuration["Forecast:Latitude"]}|{configuration["Forecast:Longitude"]}";
 
     /// <summary>
     /// Clears the forecast cache
     /// </summary>
     public void ClearCache()
     {
-        cache.Remove(CacheKey);
+        cache.Remove(cacheKey());
         logger.LogInformation("Forecast cache cleared");
     }
 
@@ -108,7 +122,7 @@ public sealed class ForecastService : IForecastService
 
     private async Task<ForecastStatus> getForecastStatusInternalAsync(CancellationToken cancellationToken = default)
     {
-        logger.LogInformation("Getting forecast status...");
+        logger.LogDebug("Getting forecast status...");
 
         // No default location: without configured coordinates there is nothing to forecast.
         var latitude = configuration.GetValue<double?>("Forecast:Latitude");
@@ -123,7 +137,7 @@ public sealed class ForecastService : IForecastService
             return new ForecastStatus { LastUpdated = timeProvider.GetUtcNow().UtcDateTime };
         }
 
-        logger.LogInformation("Fetching forecast for configured location");
+        logger.LogDebug("Fetching forecast for configured location");
 
         // Use Open-Meteo API (free, no API key required). Exceptions propagate to
         // GetForecastStatusAsync, which reports the failure rather than caching placeholder data.

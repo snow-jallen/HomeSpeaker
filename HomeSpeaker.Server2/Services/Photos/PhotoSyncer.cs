@@ -92,11 +92,14 @@ public sealed class PhotoSyncer
                 : previous with { TakenAt = asset.TakenAt, City = asset.City, State = asset.State, Country = asset.Country };
         }
 
-        // Reclaim disk first: files for assets that left the album, plus orphans no manifest knows about
-        // (a restart mid-sync leaves downloaded files without a manifest). Only reached after a successful album fetch.
+        // Files to drop: assets that left the album, plus orphans no manifest knows about (a restart mid-sync leaves
+        // downloaded files without a manifest). Only reached after a successful album fetch. They are deleted at the
+        // end, after the library has stopped offering them: downloads take minutes, and deleting first would let the
+        // slideshow be handed a photo whose file is already gone.
         store.DeleteStaleTempImages(staleTempAge);
         var imageIds = images.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
         var cachedIds = new HashSet<string>(StringComparer.Ordinal);
+        var toDelete = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in store.ListCachedImageIds())
         {
             if (imageIds.Contains(id))
@@ -105,7 +108,7 @@ public sealed class PhotoSyncer
             }
             else
             {
-                store.DeleteImage(id);
+                toDelete.Add(id);
             }
         }
 
@@ -117,7 +120,6 @@ public sealed class PhotoSyncer
         var evicted = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in cachedIds.Where(hidden.Contains).ToList())
         {
-            store.DeleteImage(id);
             cachedIds.Remove(id);
             evicted.Add(id);
         }
@@ -176,8 +178,15 @@ public sealed class PhotoSyncer
             }
         }
 
+        // Reload without the dropped photos first, then delete their files.
+        toDelete.UnionWith(evicted);
         store.SaveManifest(entries.Values.ToList());
-        library.Reload();
+        library.Reload(toDelete);
+        foreach (var id in toDelete)
+        {
+            store.DeleteImage(id);
+        }
+
         logger.LogInformation(
             "Photo sync complete: {Indexed} album items, {Cached} photos cached ({Added} added, {Evicted} evicted), {Videos} videos",
             entries.Count,
@@ -194,7 +203,6 @@ public sealed class PhotoSyncer
         random.Shuffle(pool);
         foreach (var asset in pool.Take(count))
         {
-            store.DeleteImage(asset.Id);
             evicted.Add(asset.Id);
             cached.Remove(asset);
         }
