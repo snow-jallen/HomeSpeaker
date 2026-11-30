@@ -65,9 +65,18 @@ public class PlaylistService
         ));
     }
 
-    public async Task AppendSongToPlaylistAsync(string playlistName, string songPath)
+    public Task AppendSongToPlaylistAsync(string playlistName, string songPath) =>
+        AppendSongsToPlaylistAsync(playlistName, [songPath]);
+
+    /// <summary>Adds the songs, in order, to the end of the playlist (made if it doesn't exist) in one save.</summary>
+    public async Task AppendSongsToPlaylistAsync(string playlistName, IReadOnlyCollection<string> songPaths)
     {
-        logger.LogInformation("Adding {SongPath} to {Playlist} playlist", songPath, playlistName);
+        if (songPaths.Count == 0)
+        {
+            return;
+        }
+
+        logger.LogInformation("Adding {Count} song(s) to {Playlist} playlist, starting with {SongPath}", songPaths.Count, playlistName, songPaths.First());
         await using var dbContext = await dbFactory.CreateDbContextAsync();
 
         var playlist = await dbContext.Playlists.FirstOrDefaultAsync(p => p.Name == playlistName);
@@ -86,13 +95,16 @@ public class PlaylistService
             .Where(i => i.PlaylistId == playlist.Id)
             .Select(i => (int?)i.Order)
             .MaxAsync() is int last ? last + 1 : 0;
-        var playlistItem = new PlaylistItem
+        foreach (var songPath in songPaths)
         {
-            PlaylistId = playlist.Id,
-            SongPath = songPath,
-            Order = nextOrder
-        };
-        await dbContext.PlaylistItems.AddAsync(playlistItem);
+            dbContext.PlaylistItems.Add(new PlaylistItem
+            {
+                PlaylistId = playlist.Id,
+                SongPath = songPath,
+                Order = nextOrder++
+            });
+        }
+
         await dbContext.SaveChangesAsync();
     }
 

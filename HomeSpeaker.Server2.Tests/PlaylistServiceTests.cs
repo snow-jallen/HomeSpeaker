@@ -99,6 +99,41 @@ public sealed class PlaylistServiceTests : IAsyncDisposable
         Assert.Equal(SuggestionStatus.Rejected, (await dbContext.PlaylistSuggestions.AsNoTracking().SingleAsync()).Status);
     }
 
+    [Fact]
+    public async Task AppendSongsAddsThemInOrderAfterTheLastSong()
+    {
+        var service = await createServiceAsync();
+
+        await service.AppendSongsToPlaylistAsync("Mix", ["/music/other.mp3", "/music/a.mp3"]);
+        await service.AppendSongToPlaylistAsync("New", "/music/b.mp3");
+
+        Assert.Equal(["/music/a.mp3", "/music/b.mp3", "/music/c.mp3", "/music/other.mp3", "/music/a.mp3"], await playlistPathsAsync("Mix"));
+        Assert.Equal(["/music/b.mp3"], await playlistPathsAsync("New"));
+    }
+
+    [Fact]
+    public async Task ShuffleSavesAndReturnsTheNewOrder()
+    {
+        var service = await createServiceAsync();
+
+        var shuffled = (await service.ShufflePlaylistAsync("Mix")).ToList();
+
+        Assert.Equal(["/music/a.mp3", "/music/b.mp3", "/music/c.mp3"], shuffled.Order(StringComparer.Ordinal));
+        Assert.Equal(shuffled, await playlistPathsAsync("Mix"));
+    }
+
+    [Fact]
+    public async Task AlwaysShufflePlaylistPlaysInItsNewlySavedOrder()
+    {
+        var service = await createServiceAsync();
+        await service.SetPlaylistAlwaysShuffleAsync("Mix", alwaysShuffle: true);
+
+        await service.PlayPlaylistAsync("Mix");
+
+        var played = new[] { player.Played[^1].Path! }.Concat(player.Enqueued.Select(s => s.Path!)).ToList();
+        Assert.Equal(await playlistPathsAsync("Mix"), played);
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (dbContext is not null)

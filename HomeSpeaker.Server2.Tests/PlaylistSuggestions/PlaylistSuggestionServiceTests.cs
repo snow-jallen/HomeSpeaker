@@ -60,6 +60,21 @@ public sealed class PlaylistSuggestionServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ApproveRemainingAppendsInReviewOrderWithoutDuplicatingSongsAlreadyThere()
+    {
+        var service = await createAsync();
+        db!.Playlists.Add(new Data.Playlist { Name = "Quiet", Songs = [new() { SongPath = "/music/b.mp3", Order = 0 }] });
+        await db.SaveChangesAsync();
+
+        var approved = await service.ApproveRemainingAsync("Quiet");
+
+        Assert.Equal(3, approved);
+        Assert.Equal(["/music/b.mp3", "/music/a.mp3", "/music/c.mp3"], await playlistAsync("Quiet"));
+        Assert.All(await db.PlaylistSuggestions.AsNoTracking().Where(s => s.PlaylistName == "Quiet").ToListAsync(),
+            s => Assert.Equal(SuggestionStatus.Approved, s.Status));
+    }
+
+    [Fact]
     public async Task SongsNoLongerInTheLibraryAreLeftOut()
     {
         var service = await createAsync();

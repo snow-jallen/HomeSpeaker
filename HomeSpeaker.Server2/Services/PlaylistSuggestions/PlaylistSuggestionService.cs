@@ -89,10 +89,27 @@ public sealed class PlaylistSuggestionService
             .OrderBy(s => s.SortOrder)
             .ThenBy(s => s.Id)
             .ToListAsync();
+        if (pending.Count == 0)
+        {
+            return 0;
+        }
+
+        // One save and one append for the lot, rather than a few queries per song.
+        var reviewedUtc = timeProvider.GetUtcNow().UtcDateTime;
         foreach (var suggestion in pending)
         {
-            await applyAsync(db, suggestion, SuggestionStatus.Approved);
+            suggestion.Status = SuggestionStatus.Approved;
+            suggestion.ReviewedUtc = reviewedUtc;
         }
+
+        await db.SaveChangesAsync();
+
+        var alreadyIn = (await db.PlaylistItems
+            .Where(i => db.Playlists.Any(p => p.Id == i.PlaylistId && p.Name == playlistName))
+            .Select(i => i.SongPath)
+            .ToListAsync())
+            .ToHashSet(StringComparer.Ordinal);
+        await playlists.AppendSongsToPlaylistAsync(playlistName, [.. pending.Select(s => s.SongPath).Where(alreadyIn.Add)]);
 
         return pending.Count;
     }
