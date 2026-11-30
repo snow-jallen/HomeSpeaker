@@ -140,7 +140,12 @@ public static class YouTubeEndpoints
             return invalidVideoId();
         }
 
-        queue.Enqueue([new YouTubeDownloadRequest(id.Value, request.Video.Title, request.Video.Author)]);
+        var result = queue.TryEnqueue([new YouTubeDownloadRequest(id.Value, request.Video.Title, request.Video.Author)]);
+        if (result.Rejected)
+        {
+            return enqueueRefused(result);
+        }
+
         logger.LogInformation("Queued YouTube video for caching: {Title} ({Id})", request.Video.Title, id.Value);
         return Results.Accepted(uri: null, new { Success = true, Message = "Video caching started", Title = request.Video.Title });
     }
@@ -174,10 +179,21 @@ public static class YouTubeEndpoints
             return Results.Problem("Could not read that YouTube link.", statusCode: StatusCodes.Status502BadGateway);
         }
 
-        var queued = queue.Enqueue(YouTubeDownloads.RequestsFor(contents));
-        logger.LogInformation("Queued {Queued} of {Total} videos from {Url}", queued, contents.Videos.Count, request.Url);
-        return Results.Accepted(uri: "/api/homespeaker/youtube/downloads", new { contents.PlaylistTitle, Total = contents.Videos.Count, Queued = queued });
+        var result = queue.TryEnqueue(YouTubeDownloads.RequestsFor(contents));
+        if (result.Added == 0 && result.Rejected)
+        {
+            return enqueueRefused(result);
+        }
+
+        logger.LogInformation("Queued {Queued} of {Total} videos from {Url}", result.Added, contents.Videos.Count, request.Url);
+        return Results.Accepted(uri: "/api/homespeaker/youtube/downloads", new { contents.PlaylistTitle, Total = contents.Videos.Count, Queued = result.Added, result.Error });
     }
+
+    // Nothing queued: a full queue is a temporary condition (503), bad ids are the caller's mistake (400).
+    private static IResult enqueueRefused(YouTubeEnqueueResult result) =>
+        result.OverCapacity > 0
+            ? Results.Problem(result.Error, statusCode: StatusCodes.Status503ServiceUnavailable)
+            : Results.Problem(result.Error, statusCode: StatusCodes.Status400BadRequest);
 
     private static IResult getYouTubeDownloads([FromServices] YouTubeDownloadQueue queue) =>
         Results.Ok(queue.Snapshot().Select(d => new

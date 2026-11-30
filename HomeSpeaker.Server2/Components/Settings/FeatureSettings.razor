@@ -217,7 +217,8 @@
                 {
                     [SettingKeys.AnchorsFeedName] = Editor[SettingKeys.AnchorsFeedName],
                     [SettingKeys.AnchorsFeedUrl] = Editor[SettingKeys.AnchorsFeedUrl],
-                    [SettingKeys.AnchorsFeedToken] = Editor[SettingKeys.AnchorsFeedToken] is { } typed && typed != SettingsForm.MaskedValue ? typed : Config[SettingKeys.AnchorsFeedToken],
+                    [SettingKeys.AnchorsFeedToken] = Editor[SettingKeys.AnchorsFeedToken] is { } typed && typed != SettingsForm.MaskedValue ? typed
+                        : SavedSecretPolicy.MaySendSavedSecret(Editor[SettingKeys.AnchorsFeedUrl], Config[SettingKeys.AnchorsFeedUrl]) ? Config[SettingKeys.AnchorsFeedToken] : null,
                 })
                 .Build();
             var probe = new HttpAnchorFeed(HttpClientFactory, settings, TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<HttpAnchorFeed>.Instance);

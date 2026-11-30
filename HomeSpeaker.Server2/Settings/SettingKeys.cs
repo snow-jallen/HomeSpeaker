@@ -32,6 +32,9 @@ public static class SettingKeys
     /// <summary>With Bluetooth: the hub speaker's base URL; empty on the hub itself.</summary>
     public const string TemperatureHubUrl = "Temperature:HubUrl";
 
+    /// <summary>With Bluetooth: optional shared secret the hub requires on posted readings (same value on every speaker).</summary>
+    public const string TemperatureHubToken = Services.BleTemperature.HubToken.ConfigKey;
+
     /// <summary>With Bluetooth: <c>Room: sensor address</c> rules, in the <see cref="TemperatureRooms"/> format.</summary>
     public const string TemperatureBluetoothRooms = "Temperature:BluetoothRooms";
     public const string TemperatureScanSeconds = "Temperature:Bluetooth:ScanSeconds";
@@ -72,6 +75,7 @@ public static class SettingKeys
         (TemperatureRooms, "Rooms", false),
         (TemperatureSource, "Temperature source", false),
         (TemperatureHubUrl, "Temperature hub URL", false),
+        (TemperatureHubToken, "Temperature hub token", true),
         (TemperatureBluetoothRooms, "Bluetooth rooms", false),
         (TemperatureScanSeconds, "Bluetooth scan seconds", false),
         (TemperatureScanEverySeconds, "Seconds between Bluetooth scans", false),
