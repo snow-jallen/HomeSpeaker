@@ -101,7 +101,11 @@
             <div class="glass-queue-head-text">
                 <h2 class="glass-section-title">Up next on the speaker</h2>
                 <div class="glass-hint">
-                    @CountText.Songs(queue.Count)<span class="not-kiosk"> • drag or use the arrows to reorder</span>
+                    @CountText.Songs(queue.Count)
+                    @if (queue.Count > 1)
+                    {
+                        <span class="not-kiosk queue-hint-wide"> • drag or use the arrows to reorder</span><span class="queue-hint-phone"> • tap a song to move it</span>
+                    }
                 </div>
             </div>
             <div class="glass-page-actions">

@@ -50,14 +50,14 @@
                     <div class="glass-row @(expanded ? "is-active" : "")">
                         <button type="button" class="glass-row-toggle" @onclick="() => expandedIndex = expanded ? null : index" aria-expanded="@(expanded ? "true" : "false")">
                             <span class="glass-row-text">
-                                <span class="glass-row-title">
-                                    @row.Song.Name
+                                <span class="glass-row-title">@row.Song.Name</span>
+                                <span class="glass-row-sub">
                                     @if (row.Times > 1)
                                     {
                                         <span class="recent-times" title="Played @row.Times times in a row">×@row.Times</span>
                                     }
+                                    @string.Join(" · ", new[] { subtitle, ago }.Where(x => !string.IsNullOrEmpty(x)))
                                 </span>
-                                <span class="glass-row-sub">@string.Join(" · ", new[] { subtitle, ago }.Where(x => !string.IsNullOrEmpty(x)))</span>
                             </span>
                         </button>
                         <div class="glass-row-actions">
@@ -74,10 +74,6 @@
                             @if (row.LastPlayedUtc is { } played)
                             {
                                 <span class="glass-hint">Last played @played.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)</span>
-                            }
-                            @if (!string.IsNullOrEmpty(row.Song.Folder))
-                            {
-                                <span class="glass-hint"><i class="fas fa-folder" aria-hidden="true"></i> @row.Song.Folder</span>
                             }
                         </div>
                     }

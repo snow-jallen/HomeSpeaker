@@ -10,6 +10,7 @@
 
 .forecast-empty {
     margin: 0;
+    font-size: 16px;
     opacity: 0.85;
 }
 

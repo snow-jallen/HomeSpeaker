@@ -10,10 +10,17 @@
     font-size: 13px;
 }
 
+/* Phones: tap a row to show its move buttons; drag (mouse only) has no handle. */
 @media (max-width: 480px) {
     .queue-move {
-        width: 32px;
-        height: 32px;
-        border-radius: 16px;
+        display: none;
+    }
+
+    .is-reordering .queue-move {
+        display: grid;
+    }
+
+    .drag-handle {
+        display: none;
     }
 }

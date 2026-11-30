@@ -1,4 +1,4 @@
-<div class="glass-row queue-item @(IsCurrentSong ? "is-active" : "")" @onclick="HandleClick">
+<div class="glass-row queue-item @(IsCurrentSong ? "is-active" : "") @(reorderOpen ? "is-reordering" : "")" @onclick="HandleClick">
     <i class="fas fa-grip-vertical glass-row-handle drag-handle not-kiosk" aria-hidden="true"></i>
 
     <div class="glass-row-index">
@@ -86,6 +86,8 @@
     [Parameter]
     public EventCallback OnPlayNext { get; set; }
 
+    private bool reorderOpen;
+
     private string songName => SongViewModel?.Name ?? "song";
 
     // Album is often just the artist again (YouTube downloads), so show it only when it adds something.
@@ -113,6 +115,11 @@
         if (ShowPlayButton && Played.HasDelegate && !IsCurrentSong)
         {
             await HandlePlay();
+        }
+        else
+        {
+            // On a phone the move buttons stay hidden until the row is tapped, so titles stay readable.
+            reorderOpen = !reorderOpen;
         }
     }
 }

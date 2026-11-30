@@ -12,3 +12,7 @@
     opacity: 0.75;
     text-decoration: line-through;
 }
+
+.autoplay-missing .glass-row-sub {
+    white-space: normal;
+}
