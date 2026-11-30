@@ -4,28 +4,63 @@
 
 <PageTitle>Unlock</PageTitle>
 
-<div style="max-width: 22rem; margin: 3rem auto; padding: 0 1rem;">
-    <h1>Admin PIN</h1>
-    <form method="post" action="/api/admin/unlock">
-        <AntiforgeryToken />
-        <input type="hidden" name="returnUrl" value="@SafeReturnUrl" />
-        <p>
-            <input type="password" name="pin" inputmode="numeric" pattern="[0-9]*" minlength="4" maxlength="12"
-                   autocomplete="off" autofocus required placeholder="PIN" style="width: 100%; font-size: 1.5rem; padding: .5rem;" />
-        </p>
-        @if (Error == "locked")
-        {
-            <p role="alert">Too many tries. Wait a minute and try again.</p>
-        }
-        else if (!string.IsNullOrEmpty(Error))
-        {
-            <p role="alert">Wrong PIN.</p>
-        }
-        <button type="submit" style="font-size: 1.1rem; padding: .5rem 1.25rem;">Unlock</button>
-    </form>
+@* Static SSR: a plain form post to /api/admin/unlock. The keypad is for the touchscreen; pinPad.js shows it and
+   types into the field, and without JS the field still takes typed digits. *@
+<div class="glass-page hs-unlock">
+    <section class="glass-card hs-unlock-card" aria-labelledby="unlockTitle">
+        <header class="hs-unlock-header">
+            <i class="fas fa-lock" aria-hidden="true"></i>
+            <h1 class="glass-title" id="unlockTitle">Admin PIN</h1>
+        </header>
+        <form method="post" action="/api/admin/unlock" class="hs-unlock-form" data-pin-pad-form>
+            <AntiforgeryToken />
+            <input type="hidden" name="returnUrl" value="@SafeReturnUrl" />
+            <label class="glass-field">
+                <span>PIN</span>
+                <input class="glass-input hs-unlock-input" type="password" name="pin" inputmode="numeric" pattern="[0-9]*"
+                       minlength="4" maxlength="12" autocomplete="off" autofocus required placeholder="••••" data-pin-pad-input />
+            </label>
+            @if (Error == "locked")
+            {
+                <div class="glass-alert glass-alert--danger" role="alert">
+                    <i class="fas fa-triangle-exclamation" aria-hidden="true"></i>
+                    <span>Too many tries. Wait a minute and try again.</span>
+                </div>
+            }
+            else if (!string.IsNullOrEmpty(Error))
+            {
+                <div class="glass-alert glass-alert--danger" role="alert">
+                    <i class="fas fa-triangle-exclamation" aria-hidden="true"></i>
+                    <span>Wrong PIN.</span>
+                </div>
+            }
+
+            <div class="hs-pin-pad" data-pin-pad hidden>
+                @foreach (var digit in digits)
+                {
+                    <button type="button" class="glass-btn glass-btn--ghost hs-pin-key" data-pin-digit="@digit" aria-label="@digit">@digit</button>
+                }
+                <button type="button" class="glass-btn glass-btn--ghost hs-pin-key" data-pin-back aria-label="Delete last digit">
+                    <i class="fas fa-delete-left" aria-hidden="true"></i>
+                </button>
+                <button type="button" class="glass-btn glass-btn--ghost hs-pin-key" data-pin-digit="0" aria-label="0">0</button>
+                <button type="submit" class="glass-btn hs-pin-key" aria-label="Unlock">
+                    <i class="fas fa-check" aria-hidden="true"></i>
+                </button>
+            </div>
+
+            <button type="submit" class="glass-btn hs-unlock-submit" data-pin-pad-fallback>
+                <i class="fas fa-unlock" aria-hidden="true"></i> Unlock
+            </button>
+        </form>
+    </section>
 </div>
 
+<script src="@Assets["js/pinPad.js"]"></script>
+
 @code {
+    private static readonly string[] digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
     [SupplyParameterFromQuery(Name = "error")]
     private string? Error { get; set; }
 

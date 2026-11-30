@@ -20,9 +20,7 @@ public static class DiagnosticsEndpoints
             LogEventCounter logEvents,
             TimeProvider time) =>
         {
-            var remote = context.Connection.RemoteIpAddress;
-            var isLocal = remote is not null && System.Net.IPAddress.IsLoopback(remote);
-            if (!isLocal && !(await authorization.AuthorizeAsync(context.User, "Admin")).Succeeded)
+            if (!IsFromThisMachine(context.Request) && !(await authorization.AuthorizeAsync(context.User, "Admin")).Succeeded)
             {
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
@@ -55,5 +53,28 @@ public static class DiagnosticsEndpoints
         });
 
         return app;
+    }
+
+    /// <summary>
+    /// True only for a request made on this machine to localhost: a loopback peer, a localhost Host and no proxy headers.
+    /// A reverse proxy or port forwarder on the same box also connects from loopback, but it sends another Host or an
+    /// X-Forwarded-For, so its clients still need admin.
+    /// </summary>
+    public static bool IsFromThisMachine(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var remote = request.HttpContext.Connection.RemoteIpAddress;
+        if (remote is null || !System.Net.IPAddress.IsLoopback(remote))
+        {
+            return false;
+        }
+
+        var host = request.Host.Host;
+        if (!string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) && host != "127.0.0.1" && host != "[::1]")
+        {
+            return false;
+        }
+
+        return !request.Headers.ContainsKey("X-Forwarded-For") && !request.Headers.ContainsKey("Forwarded") && !request.Headers.ContainsKey("X-Real-IP");
     }
 }

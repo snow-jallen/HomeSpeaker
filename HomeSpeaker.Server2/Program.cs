@@ -9,19 +9,15 @@ using HomeSpeaker.Server2.Services.BleTemperature;
 using HomeSpeaker.Server2.Services.LiveActivities;
 using HomeSpeaker.Server2.Services.MediaSearch;
 using HomeSpeaker.Server2.Services.Photos;
+using HomeSpeaker.Server2.Security;
 using HomeSpeaker.Server2.Settings;
 using HomeSpeaker.Server2.Telemetry;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.Fast.Components.FluentUI;
 using MudBlazor.Services;
-
-#pragma warning disable IDE1006 // Naming Styles
-const string LocalCorsPolicy = nameof(LocalCorsPolicy);
-#pragma warning restore IDE1006 // Naming Styles
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -51,15 +47,6 @@ builder.Logging.AddProvider(logEventCounter);
 builder.Services.AddSingleton(logEventCounter);
 
 builder.Services.AddResponseCompression(o => o.EnableForHttps = true);
-builder.Services.AddCors(options =>
-{
-    options.AddPolicy(name: LocalCorsPolicy,
-                      policy =>
-                      {
-                          policy.WithOrigins("http://example.com",
-                                              "http://www.contoso.com");
-                      });
-});
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents(options =>
     {
@@ -77,26 +64,8 @@ builder.Services.AddScoped(sp =>
 builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(builder.Configuration[ConfigKeys.MediaFolder] ?? throw new MissingConfigException(ConfigKeys.MediaFolder), ".keys")))
     .SetApplicationName("HomeSpeaker");
-builder.Services.AddAuthentication()
-    .AddCookie(AdminPinHandler.SchemeName, options =>
-    {
-        options.Cookie.Name = "hs-admin";
-        options.Cookie.SameSite = SameSiteMode.Lax;
-        options.Cookie.SecurePolicy = CookieSecurePolicy.None; // must work over plain HTTP on the LAN
-        options.Cookie.HttpOnly = true;
-        options.ExpireTimeSpan = TimeSpan.FromDays(30);
-        options.SlidingExpiration = true;
-        options.LoginPath = "/unlock";
-    });
-builder.Services.AddAuthorization(options =>
-    options.AddPolicy("Admin", policy =>
-    {
-        policy.AddAuthenticationSchemes(AdminPinHandler.SchemeName);
-        policy.AddRequirements(new AdminPinRequirement());
-    }));
-builder.Services.AddCascadingAuthenticationState();
-builder.Services.AddSingleton<IAuthorizationHandler, AdminPinHandler>();
-builder.Services.AddSingleton(sp => new PinAttemptLimiter(TimeProvider.System));
+// Admin PIN cookie (tied to the current PIN, 7 days sliding, 30 days at most), the "Admin" policy and the PIN limiter.
+builder.Services.AddAdminAuthentication();
 builder.Services.AddSingleton<IAppRestarter, AppRestarter>();
 builder.Services.AddHttpClient<LocationSearchService>(client =>
 {
@@ -281,10 +250,7 @@ builder.Services.AddScoped<IForecastService>(sp => sp.GetRequiredService<Forecas
 
 // Add HttpClient for RadioStreamService (favicon downloads)
 builder.Services.AddHttpClient<RadioStreamService>()
-    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-    {
-        AutomaticDecompression = System.Net.DecompressionMethods.All
-    });
+    .ConfigurePrimaryHttpMessageHandler(() => PublicOnlyHttpHandler.Create()); // station art URLs come from the open API: no LAN/loopback fetches
 
 // Add HttpClient for ImageSearchService (DDG + Wikipedia image search)
 builder.Services.AddHttpClient<ImageSearchService>(client =>
@@ -304,7 +270,7 @@ builder.Services.AddHttpClient(AlbumArtHttp.DownloadClientName, client =>
 {
     client.DefaultRequestHeaders.UserAgent.ParseAdd(AlbumArtHttp.UserAgent);
     client.Timeout = TimeSpan.FromSeconds(15);
-});
+}).ConfigurePrimaryHttpMessageHandler(() => PublicOnlyHttpHandler.Create()); // a pasted cover URL must not reach the LAN
 builder.Services.AddSingleton<IAlbumArtSource, ITunesAlbumArtSource>();
 builder.Services.AddSingleton<IAlbumArtSource, MusicBrainzAlbumArtSource>();
 builder.Services.AddSingleton<IAlbumArtSource, DeezerAlbumArtSource>();
@@ -371,6 +337,9 @@ if (!app.Environment.IsDevelopment())
 
 app.Logger.LogInformation("Starting HomeSpeaker.Server2");
 
+// Household network clients only, known Host names only (DNS rebinding), no cross-site writes (CSRF).
+app.UseRequestGuards(app.Configuration);
+
 app.UseResponseCompression();
 //app.UseHttpsRedirection();
 
@@ -426,7 +395,6 @@ app.Use(async (context, next) =>
     await next(context);
 });
 app.UseRouting();
-app.UseCors(LocalCorsPolicy);
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();

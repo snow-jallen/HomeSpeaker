@@ -4,30 +4,22 @@ namespace HomeSpeaker.Server2.Endpoints;
 
 /// <summary>
 /// The settings page's data as a REST API, for automation and tests (the page itself saves in-process). All
-/// routes need the "Admin" policy, and cross-site browser requests are refused.
+/// routes need the "Admin" policy; cross-site browser writes are refused for every route by the request guards
+/// (<see cref="Security.RequestGuards"/>).
 /// </summary>
 public static class SettingsEndpoints
 {
+    /// <summary>Response header on a PUT that cleared a saved secret (see <see cref="SavedSecretPolicy"/>), one per secret.</summary>
+    public const string NoticeHeader = "X-HomeSpeaker-Settings-Notice";
+
     public static IEndpointRouteBuilder MapSettingsApi(this IEndpointRouteBuilder app)
     {
-        // With no PIN set these routes are open, so stop another site's page from posting to them.
-        var group = app.MapGroup("/api/settings")
-            .RequireAuthorization("Admin")
-            .AddEndpointFilter(async (context, next) =>
-            {
-                var site = context.HttpContext.Request.Headers["Sec-Fetch-Site"].ToString();
-                if (string.Equals(site, "cross-site", StringComparison.OrdinalIgnoreCase))
-                {
-                    return Results.StatusCode(StatusCodes.Status403Forbidden);
-                }
-
-                return await next(context);
-            });
+        var group = app.MapGroup("/api/settings").RequireAuthorization("Admin");
 
         group.MapGet("", (IConfiguration configuration, IServiceProvider services) =>
             Results.Ok(SettingsForm.Read(configuration, loadDatabase(services))));
 
-        group.MapPut("", (Dictionary<string, string?> submitted, IConfiguration configuration, IServiceProvider services, ISettingsWriter writer) =>
+        group.MapPut("", (Dictionary<string, string?> submitted, HttpContext context, IConfiguration configuration, IServiceProvider services, ISettingsWriter writer) =>
         {
             var errors = SettingsForm.Validate(submitted);
             if (errors.Count > 0)
@@ -35,7 +27,20 @@ public static class SettingsEndpoints
                 return Results.ValidationProblem(errors.ToDictionary(e => e.Key, e => new[] { e.Value }, StringComparer.OrdinalIgnoreCase));
             }
 
-            var changes = SettingsForm.Changes(SettingsForm.Read(configuration, loadDatabase(services)), submitted);
+            var database = loadDatabase(services);
+            var secrets = SavedSecretPolicy.Apply(configuration, database, SettingsForm.Changes(SettingsForm.Read(configuration, database), submitted));
+            if (secrets.Errors.Count > 0)
+            {
+                return Results.ValidationProblem(secrets.Errors.ToDictionary(e => e.Key, e => new[] { e.Value }, StringComparer.OrdinalIgnoreCase));
+            }
+
+            var changes = secrets.Changes;
+            foreach (var note in secrets.Notes)
+            {
+                // The body stays the field list; say which secrets were cleared in a header.
+                context.Response.Headers.Append(NoticeHeader, note);
+            }
+
             if (changes.Count > 0)
             {
                 try

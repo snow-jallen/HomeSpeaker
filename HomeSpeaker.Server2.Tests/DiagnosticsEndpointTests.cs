@@ -32,4 +32,34 @@ public class DiagnosticsEndpointTests
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
+
+    [Theory]
+    [InlineData("127.0.0.1", "localhost", null, 200)]
+    [InlineData("::1", "[::1]", null, 200)]
+    [InlineData("127.0.0.1", "127.0.0.1", null, 200)]
+    [InlineData("127.0.0.1", "kitchen.local", null, 403)]
+    [InlineData("127.0.0.1", "localhost", "X-Forwarded-For", 403)]
+    [InlineData("127.0.0.1", "localhost", "Forwarded", 403)]
+    [InlineData("127.0.0.1", "localhost", "X-Real-IP", 403)]
+    [InlineData("192.168.1.20", "localhost", null, 403)]
+    public async Task Diagnostics_PinSet_OpenOnlyToLocalhostWithoutProxyHeaders(string remote, string host, string? proxyHeader, int expected)
+    {
+        using var factory = new TestServerFactory()
+            .WithSettings(new Dictionary<string, string?> { [AdminPin.ConfigKey] = AdminPin.Hash("123456") });
+        _ = factory.Server;
+
+        var context = await factory.Server.SendAsync(c =>
+        {
+            c.Request.Method = "GET";
+            c.Request.Path = "/api/diagnostics";
+            c.Request.Host = new Microsoft.AspNetCore.Http.HostString(host);
+            c.Connection.RemoteIpAddress = System.Net.IPAddress.Parse(remote);
+            if (proxyHeader is not null)
+            {
+                c.Request.Headers[proxyHeader] = "203.0.113.9";
+            }
+        });
+
+        Assert.Equal(expected, context.Response.StatusCode);
+    }
 }

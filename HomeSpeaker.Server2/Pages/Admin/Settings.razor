@@ -9,6 +9,8 @@
 @inject ISettingsWriter SettingsWriter
 @inject IAppRestarter Restarter
 @inject ILogger<Settings> Logger
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthenticationState
+@inject Microsoft.AspNetCore.Authorization.IAuthorizationService Authorization
 
 <PageTitle>Settings</PageTitle>
 
@@ -85,13 +87,26 @@
 
     private void onEditorChanged() => StateHasChanged();
 
-    private void save()
+    private async Task save()
     {
+        // This circuit may predate a PIN being set or changed: authorize every save, not just the page load.
+        if (!await AdminGate.IsAllowedAsync(AuthenticationState, Authorization))
+        {
+            (status, statusIsError) = (AdminGate.DeniedMessage, true);
+            return;
+        }
+
         saving = true;
         try
         {
-            var changes = editor.ValidChanges();
+            var secrets = SavedSecretPolicy.Apply(Config, Services.GetService<SqliteSettingsStore>()?.LoadAll() ?? new Dictionary<string, string>(), editor.ValidChanges());
+            var changes = secrets.Changes;
             var errors = new Dictionary<string, string>(editor.Errors, StringComparer.OrdinalIgnoreCase);
+            foreach (var (key, message) in secrets.Errors)
+            {
+                errors[key] = message;
+            }
+
             var pending = editor.Values.Where(v => errors.ContainsKey(v.Key)).ToList();
             if (changes.Count > 0)
             {
@@ -110,7 +125,8 @@
                 editor.Errors[key] = message;
             }
 
-            var restartNote = changes.Keys.Any(SettingKeys.RequiresRestart) ? " Restart HomeSpeaker to apply them." : "";
+            var restartNote = (changes.Keys.Any(SettingKeys.RequiresRestart) ? " Restart HomeSpeaker to apply them." : "") +
+                string.Concat(secrets.Notes.Select(n => " " + n));
             (status, statusIsError) = (errors.Count, changes.Count) switch
             {
                 ( > 0, > 0) => ("Saved, except the fields marked below." + restartNote, true),
@@ -132,6 +148,12 @@
 
     private async Task restart()
     {
+        if (!await AdminGate.IsAllowedAsync(AuthenticationState, Authorization))
+        {
+            (status, statusIsError) = (AdminGate.DeniedMessage, true);
+            return;
+        }
+
         restarting = true;
         (status, statusIsError) = ("Restarting… the page reconnects when HomeSpeaker is back.", false);
         StateHasChanged();
