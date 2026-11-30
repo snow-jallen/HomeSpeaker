@@ -1,0 +1,41 @@
+@* A load failure, said plainly, with a way to try again (instead of pretending the list is empty). *@
+<div class="glass-empty hs-error-state" role="alert">
+    <i class="fas fa-triangle-exclamation" aria-hidden="true"></i>
+    <div class="glass-row-title">@Title</div>
+    @if (!string.IsNullOrEmpty(Detail))
+    {
+        <p class="hs-error-detail">@Detail</p>
+    }
+    @if (OnRetry.HasDelegate)
+    {
+        <button type="button" class="glass-btn" @onclick="retryAsync" disabled="@retrying">
+            <i class="fas fa-rotate-right" aria-hidden="true"></i>@(retrying ? "Trying…" : "Try again")
+        </button>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "Something went wrong";
+
+    [Parameter]
+    public string? Detail { get; set; }
+
+    [Parameter]
+    public EventCallback OnRetry { get; set; }
+
+    private bool retrying;
+
+    private async Task retryAsync()
+    {
+        retrying = true;
+        try
+        {
+            await OnRetry.InvokeAsync();
+        }
+        finally
+        {
+            retrying = false;
+        }
+    }
+}

@@ -1,29 +1,45 @@
+@using HomeSpeaker.Server2.Services.Ui
+@using HomeSpeaker.Server2.Components.Music.Playlists
 @using Microsoft.JSInterop
 @inject IJSRuntime JsRuntime
+@inject HomeSpeakerService svc
+@inject ToastState Toasts
+@inject ILogger<PlusButtonWithMenu> Logger
 @implements IAsyncDisposable
 
 <div class="position-relative d-inline-block" id="@menuAnchorId">
-    <button @onclick="ToggleMenu" class="hs-icon-btn hs-icon-btn--filled" title="Add to queue or playlist" aria-label="Add to queue or playlist" aria-haspopup="menu" aria-expanded="@(showMenu ? "true" : "false")">
+    <button type="button" @onclick="ToggleMenu" class="hs-icon-btn hs-icon-btn--filled" title="Add to queue or playlist"
+            aria-label="@($"Add {itemName} to queue or playlist")" aria-haspopup="menu" aria-expanded="@(showMenu ? "true" : "false")">
         <i class="fas fa-plus" aria-hidden="true"></i>
     </button>
-    
+
     @if (showMenu)
     {
         <div class="dropdown-menu-container" style="position: absolute; @dropdownPositionStyle z-index: 10000;">
-            <AddToQueueOrPlaylistModal Songs="Songs" Song="Song" OnClosed="CloseMenu" />
+            <AddToQueueOrPlaylistModal OnQueue="AddToQueueAsync" OnPlaylist="AddToPlaylistAsync" OnNewPlaylist="NewPlaylistAsync" />
         </div>
     }
 </div>
+
+<ConfirmDialog @ref="dialog" />
 
 @code {
     [Parameter] public List<SongViewModel>? Songs { get; set; }
     [Parameter] public SongViewModel? Song { get; set; }
 
+    /// <summary>What is being added, for the accessible name ("Add Chanticleer to queue or playlist").</summary>
+    [Parameter] public string? Label { get; set; }
+
     private bool showMenu = false;
     private bool dismissAttached;
     private DotNetObjectReference<PlusButtonWithMenu>? dotNetRef;
+    private ConfirmDialog? dialog;
     private readonly string menuAnchorId = $"mb{Guid.NewGuid():N}";
     private string dropdownPositionStyle = "top: 100%; right: 0;";
+
+    private string itemName => Label ?? Song?.Name ?? "these songs";
+
+    private List<SongViewModel> targetSongs => Songs is { Count: > 0 } ? Songs : Song is not null ? [Song] : [];
 
     private async Task ToggleMenu()
     {
@@ -32,24 +48,61 @@
         {
             await UpdateDropdownPosition();
         }
-        StateHasChanged();
     }
 
     private void CloseMenu()
     {
         showMenu = false;
         StateHasChanged();
-    }    private async Task UpdateDropdownPosition()
+    }
+
+    private async Task AddToQueueAsync()
+    {
+        CloseMenu();
+        var songs = targetSongs;
+        await Toasts.RunAsync(async () =>
+        {
+            foreach (var song in songs)
+            {
+                await svc.EnqueueSongAsync(song.SongId);
+            }
+        }, $"Added {CountText.Songs(songs.Count)} to the queue", "Couldn't add to the queue");
+    }
+
+    private async Task AddToPlaylistAsync(string playlistName)
+    {
+        CloseMenu();
+        await PlaylistBulkAdd.AddAsync(svc, Toasts, Logger, playlistName, targetSongs);
+    }
+
+    private async Task NewPlaylistAsync()
+    {
+        // Close the menu first: the prompt is a modal dialog and must not sit on top of a menu that is still open.
+        CloseMenu();
+        if (dialog is null)
+        {
+            return;
+        }
+
+        var name = await dialog.PromptAsync("New playlist", "Playlist name", string.Empty, "Create",
+            $"Starts with {CountText.Songs(targetSongs.Count)}.");
+        if (name is not null)
+        {
+            await PlaylistBulkAdd.AddAsync(svc, Toasts, Logger, name, targetSongs);
+        }
+    }
+
+    private async Task UpdateDropdownPosition()
     {
         try
         {
-            // Use JavaScript to check positioning and return the appropriate style
+            // Open upward/leftward when the menu would run off the bottom/right of the main panel.
             var positionStyle = await JsRuntime.InvokeAsync<string>("eval", $@"
                 (function(element) {{
                     var rect = element.getBoundingClientRect();
                     var viewportWidth = window.innerWidth;
-                    var dropdownWidth = 220; // Approximate width of dropdown
-                    var dropdownHeight = 260; // Approximate height of dropdown
+                    var dropdownWidth = 220;
+                    var dropdownHeight = 260;
                     var main = element.closest('.hs-main');
                     var bottomLimit = main ? main.getBoundingClientRect().bottom : window.innerHeight;
                     var topLimit = main ? main.getBoundingClientRect().top : 0;
@@ -57,12 +110,11 @@
                     var openUp = (rect.bottom + dropdownHeight > bottomLimit) && (rect.top - topLimit > bottomLimit - rect.bottom);
                     return (openUp ? 'bottom: 100%; ' : 'top: 100%; ') + horizontal;
                 }})(document.getElementById('{menuAnchorId}'))");
-            
+
             dropdownPositionStyle = positionStyle;
         }
-        catch
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException)
         {
-            // Fallback to default positioning if JS call fails
             dropdownPositionStyle = "top: 100%; right: 0;";
         }
     }
@@ -111,6 +163,7 @@
         {
             await detachDismissAsync();
         }
+
         dotNetRef?.Dispose();
     }
 }

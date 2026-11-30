@@ -6,10 +6,14 @@
 @inject TimeProvider Time
 @inject ILogger<Index> Logger
 @inject IConfiguration Config
-@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject ToastState Toasts
+@using HomeSpeaker.Server2.Services.Ui
+@using Microsoft.AspNetCore.Components.Authorization
 @implements IDisposable
 
 <PageTitle>Home Speaker</PageTitle>
+<h1 class="visually-hidden">Home</h1>
 
 <div class="hs-home @(HomeControl.IsAvailable ? "" : "hs-home--no-home-row") @(anchorsVisible ? "hs-home--anchors" : "")">
     <div class="hs-home-left">
@@ -41,7 +45,7 @@
             @if (!np.IsStream)
             {
                 <div>
-                    <div class="hs-progress hs-progress--lg"><div style="width:@((np.Percent * 100).ToString("F1", CultureInfo.InvariantCulture))%"></div></div>
+                    <div class="hs-progress hs-progress--lg" role="progressbar" aria-label="Song progress" aria-valuemin="0" aria-valuemax="@((int)(np.Elapsed + np.Remaining).TotalSeconds)" aria-valuenow="@((int)np.Elapsed.TotalSeconds)" aria-valuetext="@($"{formatTime(np.Elapsed)} of {formatTime(np.Elapsed + np.Remaining)}")"><div style="width:@((np.Percent * 100).ToString("F1", CultureInfo.InvariantCulture))%"></div></div>
                     <div class="hs-np-times"><span>@formatTime(np.Elapsed)</span><span>-@formatTime(np.Remaining)</span></div>
                 </div>
             }
@@ -58,7 +62,8 @@
             <button type="button" class="hs-icon-btn" aria-label="Shuffle queue" @onclick="ShuffleAsync">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"></path></svg>
             </button>
-            <button type="button" class="hs-play-btn" aria-label="@(isPlaying ? "Stop" : "Play")" @onclick="PlayOrStopAsync">
+            <button type="button" class="hs-play-btn @(canPlay ? "" : "is-idle")" aria-label="@(isPlaying ? "Stop" : canPlay ? "Play" : "Play (pick something to play first)")"
+                    aria-disabled="@(canPlay ? "false" : "true")" title="@(canPlay ? null : "Pick something to play")" @onclick="PlayOrStopAsync">
                 @if (isPlaying)
                 {
                     <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"></rect></svg>
@@ -107,6 +112,24 @@
     </div>
 
     <div class="hs-home-side">
+        @if (setupNeeded && setupCardChecked && !setupCardDismissed)
+        {
+            <AuthorizeView Policy="Admin">
+                <Authorized>
+                    <section class="glass hs-setup-card" aria-label="Finish setup">
+                        <div class="hs-setup-text">
+                            <div class="hs-setup-title">Finish setting up this speaker</div>
+                            <div class="hs-setup-sub">Add your location for weather, and choose what else to show.</div>
+                        </div>
+                        <a class="glass-btn" href="setup">Finish setup</a>
+                        <button type="button" class="hs-icon-btn hs-icon-btn--filled" aria-label="Hide this reminder" title="Hide this reminder" @onclick="DismissSetupCardAsync">
+                            <i class="fas fa-xmark" aria-hidden="true"></i>
+                        </button>
+                    </section>
+                </Authorized>
+            </AuthorizeView>
+        }
+
         <nav class="hs-source-tiles" aria-label="Music sources">
             <a class="glass hs-tile" href="playlists">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h13M3 12h13M3 18h8M19 15V5l3 1"></path><circle cx="17" cy="16" r="2"></circle></svg>
@@ -155,14 +178,19 @@
 
     private bool anchorsVisible => Dashboard.AnchorsEnabled && Dashboard.Anchors.Count > 0;
 
+    private const string SetupCardDismissedKey = "hs.setupCardDismissed";
+    private bool setupNeeded;
+    private bool setupCardChecked;
+    private bool setupCardDismissed;
+
+    // Play resumes the stopped song or the queue; with neither there is nothing for it to do.
+    private bool canPlay => isPlaying || NowPlayingInfo.From(Dashboard.Status) is not null || Dashboard.UpNext is not null;
+
     protected override void OnInitialized()
     {
-        if (HomeSpeaker.Server2.Settings.SetupState.IsNeeded(Config))
-        {
-            Navigation.NavigateTo("/setup");
-            return;
-        }
-
+        // No redirect to /setup: it is admin-only, so family members (or anyone, with a PIN set) would be sent
+        // to the unlock page just for opening Home. Admins get a reminder card instead.
+        setupNeeded = HomeSpeaker.Server2.Settings.SetupState.IsNeeded(Config);
         volumeValue = Dashboard.Volume;
         Dashboard.Changed += onChanged;
     }
@@ -172,6 +200,10 @@
         if (firstRender)
         {
             await Dashboard.StartAsync();
+            if (setupNeeded)
+            {
+                await checkSetupCardAsync();
+            }
         }
     }
 
@@ -185,13 +217,51 @@
         StateHasChanged();
     });
 
-    private Task PlayOrStopAsync() => runAsync(() => isPlaying ? Svc.StopPlayingAsync() : Svc.ResumePlayAsync(), "play/stop");
+    private Task PlayOrStopAsync()
+    {
+        if (!canPlay)
+        {
+            Toasts.Show("Nothing to resume. Pick a playlist, station or song to play.");
+            return Task.CompletedTask;
+        }
 
-    private Task NextAsync() => runAsync(Svc.SkipToNextAsync, "skip");
+        return runAsync(() => isPlaying ? Svc.StopPlayingAsync() : Svc.ResumePlayAsync(), "play or stop");
+    }
 
-    private Task ShuffleAsync() => runAsync(Svc.ShuffleQueueAsync, "shuffle");
+    // The reminder is per browser: hiding it on the kitchen speaker doesn't hide it on a phone.
+    private async Task checkSetupCardAsync()
+    {
+        try
+        {
+            setupCardDismissed = await JS.InvokeAsync<string?>("localStorage.getItem", SetupCardDismissedKey) == "1";
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            setupCardDismissed = false;
+        }
 
-    private Task ToggleRepeatAsync() => runAsync(() => Svc.SetRepeatModeAsync(!Dashboard.RepeatMode), "repeat");
+        setupCardChecked = true;
+        StateHasChanged();
+    }
+
+    private async Task DismissSetupCardAsync()
+    {
+        setupCardDismissed = true;
+        try
+        {
+            await JS.InvokeVoidAsync("localStorage.setItem", SetupCardDismissedKey, "1");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            // Storage blocked: hidden for this visit only.
+        }
+    }
+
+    private Task NextAsync() => runAsync(Svc.SkipToNextAsync, "skip to the next song");
+
+    private Task ShuffleAsync() => runAsync(Svc.ShuffleQueueAsync, "shuffle the queue");
+
+    private Task ToggleRepeatAsync() => runAsync(() => Svc.SetRepeatModeAsync(!Dashboard.RepeatMode), "change repeat");
 
     private void OnVolumeInput(ChangeEventArgs e)
     {
@@ -207,7 +277,7 @@
         draggingVolume = false;
         if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value))
         {
-            await runAsync(() => Svc.SetVolumeAsync(value), "volume");
+            await runAsync(() => Svc.SetVolumeAsync(value), "change the volume");
         }
     }
 
@@ -221,6 +291,7 @@
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Home page {Action} failed", what);
+            Toasts.Error($"Couldn't {what}.");
         }
     }
 

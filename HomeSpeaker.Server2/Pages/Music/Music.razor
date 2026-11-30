@@ -9,102 +9,103 @@
     <div class="glass-page-header">
         <h1 class="glass-title">Music Library</h1>
         <div class="glass-page-actions">
-            <button @onclick=reloadSongsAsync class="glass-btn glass-btn--ghost" title="Refresh library">
+            <button type="button" @onclick=reloadSongsAsync class="glass-btn glass-btn--ghost" title="Reload the library">
                 <i class="fas fa-sync-alt" aria-hidden="true"></i>
                 <span>Refresh</span>
             </button>
         </div>
     </div>
 
-    <div class="glass-search-row">
-        <input type="search" class="glass-input" placeholder="Search library…" aria-label="Search artists, albums, or songs" @bind="FilterValue" @bind:event="onchange" />
-        <button @onclick=refresh class="glass-btn" title="Search" aria-label="Search">
-            <i class="fas fa-search" aria-hidden="true"></i>
-            <span class="glass-btn-label">Search</span>
-        </button>
+    <div class="glass-search-row" role="search">
+        <input type="search" class="glass-input" placeholder="Search artists, albums, songs…" aria-label="Search artists, albums, or songs"
+               @bind="filterText" @bind:event="oninput" @bind:after="onFilterChangedAsync" />
+        @if (!string.IsNullOrEmpty(filterText))
+        {
+            <button type="button" @onclick="clearFilter" class="glass-btn glass-btn--ghost">Clear</button>
+        }
     </div>
 
-    @if (songs == null)
+    @if (loadFailed)
+    {
+        <ErrorState Title="Couldn't load the music library" OnRetry="reloadSongsAsync" />
+    }
+    else if (songs == null)
     {
         <div class="glass-empty" role="status">
             <div class="glass-spinner" aria-hidden="true"></div>
             Loading your music library...
         </div>
     }
-    else if (libraryEmpty)
+    else if (songs.Count == 0)
     {
         <div class="glass-empty">
             <i class="fas fa-music" aria-hidden="true"></i>
             <div>No music yet. Add MP3s to the media folder, or save songs from YouTube.</div>
         </div>
     }
-    else if (numPages == 0)
+    else if (activeFilter is not null)
     {
-        <div class="glass-empty">
-            <i class="fas fa-search" aria-hidden="true"></i>
-            <div>No artists, albums, or songs contain '@FilterValue'</div>
-            <button class="glass-btn glass-btn--ghost mt-3" @onclick="() => FilterValue = null">
-                Clear search
-            </button>
-        </div>
+        @if (songMatches.Count == 0 && artistMatches.Count == 0)
+        {
+            <div class="glass-empty" role="status">
+                <i class="fas fa-search" aria-hidden="true"></i>
+                <div>No artists, albums, or songs contain “@activeFilter”</div>
+                <button type="button" class="glass-btn glass-btn--ghost" @onclick="clearFilter">Clear search</button>
+            </div>
+        }
+        else
+        {
+            <div class="visually-hidden" role="status">@CountText.Songs(songMatches.Count) and @CountText.Of(artistMatches.Count, "artist") match</div>
+            @if (songMatches.Count > 0)
+            {
+                <section aria-labelledby="music-songs-heading">
+                    <h2 class="glass-section-title" id="music-songs-heading">Songs</h2>
+                    <FolderDetails Songs="shownSongMatches" ShowArtist="true" />
+                    @if (songMatches.Count > shownSongMatches.Count)
+                    {
+                        <div class="glass-hint">Showing the first @shownSongMatches.Count of @songMatches.Count. Type more to narrow it down.</div>
+                    }
+                </section>
+            }
+            @if (artistMatches.Count > 0)
+            {
+                <section aria-labelledby="music-artists-heading">
+                    <h2 class="glass-section-title" id="music-artists-heading">Artists and albums</h2>
+                    <div class="glass-list">
+                        @foreach (var artist in artistMatches)
+                        {
+                            <Artist @key="artist.Key" Group="artist" Expanded="@(artistMatches.Count <= ExpandMatchesUpTo)" />
+                        }
+                    </div>
+                </section>
+            }
+        }
     }
     else
     {
-        @if (numPages > 1)
-        {
-            <div class="glass-pager">
-                <button class="glass-btn glass-btn--ghost" @onclick=@(()=>pageNum--) disabled=@(pageNum == 0)>
-                    <i class="fas fa-chevron-left" aria-hidden="true"></i>Prev
-                </button>
-                <div class="glass-pager-info">
-                    Page <strong>@(pageNum + 1)</strong> of <strong>@numPages</strong>
-                    <span class="glass-pager-extra">(@artistCount artists)</span>
-                </div>
-                <button class="glass-btn glass-btn--ghost" @onclick=@(()=>pageNum++) disabled=@(pageNum+1 >= numPages)>
-                    Next<i class="fas fa-chevron-right" aria-hidden="true"></i>
-                </button>
-            </div>
-        }
-
+        <div class="glass-hint">@CountText.Of(artists.Count, "artist") • @CountText.Songs(songs.Count)</div>
         <div class="glass-list">
-            @foreach (var artist in (artists?.Skip(pageSize * pageNum).Take(pageSize)) ?? Enumerable.Empty<IGrouping<string, SongViewModel>>())
-            {
-                <Artist Content="@artist" />
-            }
+            <Virtualize Items="artists" Context="artist" ItemSize="72" OverscanCount="8">
+                <Artist @key="artist.Key" Group="artist" />
+            </Virtualize>
         </div>
-
-        @if (numPages > 1)
-        {
-            <div class="glass-pager glass-pager--center">
-                <button class="glass-btn glass-btn--ghost" @onclick=@(()=>pageNum=0) disabled=@(pageNum == 0)>
-                    <i class="fas fa-angle-double-up" aria-hidden="true"></i>Back to top
-                </button>
-            </div>
-        }
     }
 </div>
 
 @code {
-    private int pageNum = 0;
-    private int pageSize = 200;
-    private int numPages = 0;
-    private int artistCount;
-    private string? filterValue;
-    private bool libraryEmpty;
+    // Searches that match only a few artists open them (and their albums) straight away.
+    private const int ExpandMatchesUpTo = 3;
+    private const int MaxSongMatches = 100;
 
-    public string? FilterValue
-    {
-        get => filterValue;
-        set
-        {
-            logger.LogInformation("Setting FilterValue to {value}", value);
-            filterValue = value;
-            refresh();
-        }
-    }
-
-    IEnumerable<SongViewModel>? songs;
-    IOrderedEnumerable<IGrouping<string, SongViewModel>>? artists;
+    private List<SongViewModel>? songs;
+    private List<LibraryGroup> artists = [];
+    private List<SongViewModel> songMatches = [];
+    private List<SongViewModel> shownSongMatches = [];
+    private List<LibraryGroup> artistMatches = [];
+    private string? filterText;
+    private string? activeFilter;
+    private bool loadFailed;
+    private CancellationTokenSource? debounce;
 
     protected override async Task OnInitializedAsync()
     {
@@ -130,37 +131,70 @@
     public void Dispose()
     {
         svc.LibraryChanged -= OnLibraryChanged;
+        debounce?.Cancel();
+        debounce?.Dispose();
     }
 
     async Task reloadSongsAsync()
     {
+        loadFailed = false;
         songs = null;
         StateHasChanged();
-        songs = await svc.GetAllSongsAsync();
-        libraryEmpty = !songs.Any();
-        FilterValue = null;
-        refresh();
-    }
-
-    void refresh()
-    {
-        if (songs == null) return;
-
-        var filteredSongs = songs;
-        if (!string.IsNullOrWhiteSpace(FilterValue))
+        try
         {
-            filteredSongs = songs.Where(a =>
-                (a.Artist?.Contains(FilterValue, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (a.Album?.Contains(FilterValue, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (a.Name?.Contains(FilterValue, StringComparison.OrdinalIgnoreCase) ?? false)
-            );
+            songs = (await svc.GetAllSongsAsync()).ToList();
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Loading the music library failed");
+            loadFailed = true;
+            return;
         }
 
-        artists = from s in filteredSongs
-                  group s by s.Artist into artists
-                  orderby artists.Key
-                  select artists;
-        artistCount = artists?.Count() ?? 0;
-        numPages = (artistCount + pageSize - 1) / pageSize;
+        artists = [.. LibraryGroup.ByArtist(songs)];
+        applyFilter();
+    }
+
+    // Search as you type, once the typing pauses.
+    private async Task onFilterChangedAsync()
+    {
+        debounce?.Cancel();
+        debounce?.Dispose();
+        debounce = new CancellationTokenSource();
+        try
+        {
+            await Task.Delay(300, debounce.Token);
+        }
+        catch (TaskCanceledException)
+        {
+            return;
+        }
+
+        applyFilter();
+    }
+
+    private void clearFilter()
+    {
+        debounce?.Cancel();
+        filterText = null;
+        applyFilter();
+    }
+
+    void applyFilter()
+    {
+        activeFilter = string.IsNullOrWhiteSpace(filterText) ? null : filterText.Trim();
+        if (songs == null || activeFilter is null)
+        {
+            songMatches = shownSongMatches = [];
+            artistMatches = [];
+            return;
+        }
+
+        var filter = activeFilter;
+        songMatches = songs.Where(s => s.Name?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true).ToList();
+        shownSongMatches = songMatches.Take(MaxSongMatches).ToList();
+        artistMatches = [.. LibraryGroup.ByArtist(songs.Where(s =>
+            (s.Artist?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false) ||
+            (s.Album?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false)))];
     }
 }

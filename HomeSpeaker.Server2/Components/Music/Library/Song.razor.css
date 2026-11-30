@@ -1,0 +1,6 @@
+/* On a phone the whole row already toggles the details, so drop the extra chevron and give the title the room. */
+@media (max-width: 480px) {
+    .song-details-btn {
+        display: none;
+    }
+}

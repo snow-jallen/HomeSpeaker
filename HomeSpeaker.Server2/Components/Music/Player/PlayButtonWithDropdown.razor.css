@@ -1,0 +1,34 @@
+/* Play (speaker) + a slim chevron for "Play on this device". */
+.hs-play-split {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+}
+
+.hs-play-more {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 44px;
+    margin-left: -2px;
+    padding: 0;
+    border: 0;
+    border-radius: 13px;
+    background: transparent;
+    color: var(--glass-text, #fff);
+    font-size: 12px;
+    opacity: 0.75;
+    cursor: pointer;
+}
+
+.hs-play-more:hover,
+.hs-play-more:focus-visible {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.hs-play-menu {
+    position: absolute;
+    z-index: 10000;
+}

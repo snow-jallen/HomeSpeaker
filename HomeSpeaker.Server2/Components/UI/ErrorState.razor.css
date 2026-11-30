@@ -1,0 +1,10 @@
+.hs-error-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+}
+
+.hs-error-detail {
+    margin: 0;
+}
