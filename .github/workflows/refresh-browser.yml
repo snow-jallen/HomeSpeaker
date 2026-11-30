@@ -4,6 +4,9 @@ name: Refresh Pi Browser
 # F5` (which goes to whichever window has focus - historically NOT Chromium,
 # so refreshes silently did nothing), this activates the Chromium window
 # first and verifies what was focused.
+#
+# This repository is public: anyone can read these job logs. So this workflow prints window ids and
+# yes/no answers, never Chromium's command line (it holds the kiosk URL) or window titles.
 on:
   workflow_dispatch:
 
@@ -22,9 +25,10 @@ jobs:
         include: ${{ fromJSON(vars.DEPLOY_TARGETS || '[{}]') }}
 
     steps:
-    - name: Show kiosk browser process
+    - name: Show kiosk browser process count
       continue-on-error: true
-      run: pgrep -af chromium | head -3 || pgrep -af chrome | head -3 || true
+      run: |
+        echo "Chromium processes: $(pgrep -c chrom || true)"
 
     - name: Refresh Chromium
       run: |
@@ -32,7 +36,7 @@ jobs:
         XAUTH=$(find "/home/${DEPLOY_USER}" -name '.Xauthority' 2>/dev/null | head -1)
         [ -n "$XAUTH" ] && export XAUTHORITY=$XAUTH
 
-        echo "Currently focused window: $(xdotool getactivewindow getwindowname 2>/dev/null || echo unknown)"
+        echo "Currently focused window id: $(xdotool getactivewindow 2>/dev/null || echo unknown)"
 
         WID=$(xdotool search --onlyvisible --class chromium 2>/dev/null | head -1)
         if [ -z "$WID" ]; then
@@ -40,11 +44,11 @@ jobs:
         fi
 
         if [ -n "$WID" ]; then
-          echo "Activating Chromium window $WID ($(xdotool getwindowname $WID 2>/dev/null))"
+          echo "Activating Chromium window $WID"
           xdotool windowactivate --sync "$WID"
           sleep 1
           xdotool key --clearmodifiers F5
-          echo "Sent F5 to activated Chromium window"
+          echo "Sent F5 to activated Chromium window (now focused: $(xdotool getactivewindow 2>/dev/null || echo unknown))"
         else
           echo "No Chromium window found; falling back to blind F5"
           xdotool key F5

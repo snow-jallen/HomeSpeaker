@@ -1,5 +1,8 @@
 name: Deploy to Raspberry Pi
 
+# This repository is public: anyone can read these job logs. Never print app logs, configuration, secrets,
+# URLs of family services or screenshots here; container state, health JSON and counts are fine.
+# It runs on self-hosted runners on the Pis: never approve workflow runs from forks (see DEPLOYMENT.md).
 on:
   workflow_run:
     workflows: ["Build and Push Docker Images"]
@@ -11,12 +14,22 @@ permissions:
   contents: read
   packages: read
 
+# One deploy at a time; a newer pending deploy replaces an older pending one (each deploys :latest).
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: [self-hosted, "${{ matrix.runner }}"]
     # Deploys only run where the DEPLOY_TARGETS repository variable is set (forks leave it unset),
-    # and only if the build workflow succeeded.
-    if: ${{ vars.DEPLOY_TARGETS != '' && (github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch') }}
+    # and, when triggered by a build, only after a successful master build of this repository.
+    if: >-
+      vars.DEPLOY_TARGETS != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'master' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     env:
       DEPLOY_USER: ${{ vars.DEPLOY_USER }}
       TAILNET_DOMAIN: ${{ vars.TAILNET_DOMAIN }}
@@ -32,8 +45,19 @@ jobs:
     - name: Check deploy configuration
       run: |
         : "${DEPLOY_USER:?DEPLOY_USER repo variable is not set}" "${TAILNET_DOMAIN:?TAILNET_DOMAIN repo variable is not set}" "${DEPLOY_TZ:?DEPLOY_TZ repo variable is not set}"
+        # The runner writes certificate.pfx as itself with mode 600 and the container (uid 1000) must read it,
+        # so the runner has to run as DEPLOY_USER. Checked before anything is stopped.
+        if [ "$(id -un)" != "$DEPLOY_USER" ]; then
+          echo "::error::The runner runs as $(id -un), not DEPLOY_USER ($DEPLOY_USER); run the runner service as DEPLOY_USER"
+          exit 1
+        fi
+        if [ "$(id -u)" != 1000 ]; then
+          echo "::warning::DEPLOY_USER has uid $(id -u), but the container runs as uid 1000 and may not be able to read the certificate"
+        fi
 
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Log in to GitHub Container Registry
       env:
@@ -64,13 +88,19 @@ jobs:
 
     - name: Renew Tailscale certificate
       run: |
-        cd "/home/${DEPLOY_USER}/cert"
-        HOSTNAME=$(hostname)
-        sudo tailscale cert "${HOSTNAME}.${TAILNET_DOMAIN}"
-        sudo openssl pkcs12 -export -out certificate.pfx -inkey "${HOSTNAME}.${TAILNET_DOMAIN}.key" -in "${HOSTNAME}.${TAILNET_DOMAIN}.crt" -passout pass:
-        sudo chown "${DEPLOY_USER}". certificate.pfx
-        # The PFX holds the unencrypted private key; only the deploy user (uid 1000, same as the container's user) reads it.
-        sudo chmod 600 certificate.pfx "${HOSTNAME}.${TAILNET_DOMAIN}.key"
+        CERT_DIR="/home/${DEPLOY_USER}/cert"
+        DOMAIN="$(hostname).${TAILNET_DOMAIN}"
+        # Everything written here holds the private key: owner-only from the start.
+        umask 077
+        PEM="${RUNNER_TEMP}/tailscale-cert.pem"
+        trap 'rm -f "$PEM"' EXIT
+        # The only sudo in this workflow (see DEPLOYMENT.md for the exact sudoers line). "-" makes tailscale
+        # print the certificate chain and key to stdout, so the files below belong to the runner user (DEPLOY_USER,
+        # uid 1000, the container's user) without chown or chmod as root. tailscale renews only when needed.
+        sudo tailscale cert --cert-file - --key-file - "$DOMAIN" > "$PEM"
+        # The PFX holds the unencrypted private key (empty password, which is what Kestrel is configured for).
+        openssl pkcs12 -export -in "$PEM" -out "$CERT_DIR/certificate.pfx" -passout pass:
+        chmod 600 "$CERT_DIR/certificate.pfx"
 
     - name: Write deployment variables to .env file
       env:
@@ -88,7 +118,13 @@ jobs:
         EOF
 
     - name: Ensure secrets file exists
-      run: touch "/home/${DEPLOY_USER}/homespeaker-secrets.env"
+      run: |
+        SECRETS="/home/${DEPLOY_USER}/homespeaker-secrets.env"
+        # Create it empty and owner-only if missing; never rewrite an existing one.
+        [ -e "$SECRETS" ] || install -m 600 /dev/null "$SECRETS"
+        if [ -n "$(find "$SECRETS" -perm /077)" ]; then
+          echo "::warning::$SECRETS is readable by other users; run: chmod 600 $SECRETS"
+        fi
 
     - name: Pull latest images
       env:
@@ -128,21 +164,29 @@ jobs:
           [ $attempt -lt 3 ] && echo "Retrying in 10s..." && sleep 10
         done
 
-    - name: Wait for services to be ready
+    - name: Wait for HomeSpeaker to report Healthy
       run: |
-        echo "Waiting for HomeSpeaker service to respond..."
-        for i in $(seq 1 12); do
-          if curl -sk https://localhost/ > /dev/null 2>&1; then
-            echo "✓ Service is up and responding"
-            break
+        # /health runs every check, the database included. Startup applies migrations and the first library scan
+        # takes about 20 s on a Pi, so allow 120 s. Only the health JSON is printed, never the app's logs.
+        isHealthy() { python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("status") == "Healthy" else 1)' 2>/dev/null; }
+        BODY=""
+        DEADLINE=$((SECONDS + 120))
+        while [ "$SECONDS" -lt "$DEADLINE" ]; do
+          BODY=$(curl -sk --max-time 5 https://localhost/health || true)
+          if printf '%s' "$BODY" | isHealthy; then
+            echo "Healthy after ${SECONDS} s:"
+            printf '%s\n' "$BODY"
+            # Healthy doesn't mean the Blazor circuit endpoint is warm; refreshing the kiosk too early loads
+            # prerendered HTML whose circuit never connects, leaving a frozen page. Give Kestrel a moment.
+            sleep 10
+            exit 0
           fi
-          echo "  Attempt $i/12 - waiting 5s..."
-          sleep 5
+          sleep 3
         done
-        # First HTTP response doesn't mean the Blazor circuit endpoint is warm;
-        # refreshing the kiosk too early loads prerendered HTML whose circuit
-        # never connects, leaving a frozen page. Give Kestrel a moment to settle.
-        sleep 10
+        echo "::error::HomeSpeaker did not report Healthy within 120 s"
+        echo "Last /health response: ${BODY:-<none>}"
+        docker ps -a --filter name=homespeaker --format '{{.Names}}: {{.Status}} ({{.Image}})'
+        exit 1
 
     - name: Refresh browser on touchscreen
       run: |
