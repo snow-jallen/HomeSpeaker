@@ -62,13 +62,19 @@ public static class TemperatureEndpoints
             }
         });
 
-        // Bluetooth readings from the speakers (the hub keeps the best per sensor). No auth, like the rest of the
-        // household API: a forged reading could at worst skew the climate card or trigger a window alert.
-        app.MapPost("/api/temperature/readings", (SensorReading[]? readings, SensorReadingStore store, TimeProvider timeProvider, IConfiguration configuration) =>
+        // Bluetooth readings from the speakers (the hub keeps the best per sensor). Open like the rest of the household
+        // API unless Temperature:HubToken is set (then the speakers send it in X-HomeSpeaker-Hub-Token): a forged reading
+        // could at worst skew the climate card or trigger a window alert, and can't push out the configured sensors.
+        app.MapPost("/api/temperature/readings", (HttpRequest request, SensorReading[]? readings, SensorReadingStore store, TimeProvider timeProvider, IConfiguration configuration) =>
         {
             if (!TemperatureSource.IsHub(configuration))
             {
                 return Results.Conflict("This speaker isn't the Bluetooth temperature hub (Temperature:Source=bluetooth with no Temperature:HubUrl).");
+            }
+
+            if (!HubToken.Accepts(HubToken.From(configuration), request.Headers[HubToken.HeaderName].FirstOrDefault()))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
 
             if (readings is null || readings.Length > SensorReadingStore.MaxSensors)

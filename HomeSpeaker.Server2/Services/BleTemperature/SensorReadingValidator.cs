@@ -7,7 +7,11 @@ namespace HomeSpeaker.Server2.Services.BleTemperature;
 public static partial class SensorReadingValidator
 {
     private const int MaxTextLength = 64;
-    private static readonly TimeSpan clockSkew = TimeSpan.FromMinutes(2);
+    /// <summary>
+    /// How far ahead of the hub's clock a reading may be. Small, because the newer reading wins: a reading stamped in the
+    /// future would beat the real sensor's until the clock caught up.
+    /// </summary>
+    public static readonly TimeSpan ClockSkew = TimeSpan.FromSeconds(30);
 
     /// <summary>Why the reading is rejected, or null when it is fine.</summary>
     public static string? Problem(SensorReading? reading, DateTime now)
@@ -37,7 +41,7 @@ public static partial class SensorReadingValidator
             return "Humidity and BatteryPercent must be between 0 and 100.";
         }
 
-        return reading.ObservedAt.ToUniversalTime() > now + clockSkew ? "ObservedAt is in the future." : null;
+        return reading.ObservedAt.ToUniversalTime() > now + ClockSkew ? "ObservedAt is in the future." : null;
     }
 
     [GeneratedRegex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$", RegexOptions.None, matchTimeoutMilliseconds: 100)]

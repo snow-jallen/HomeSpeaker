@@ -1,0 +1,64 @@
+.hs-unlock {
+    align-items: center;
+    padding: 8px 0;
+}
+
+.hs-unlock-card {
+    width: 100%;
+    max-width: 22rem;
+    gap: 16px;
+    padding: 20px;
+}
+
+.hs-unlock-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.hs-unlock-header i {
+    font-size: 22px;
+    opacity: 0.8;
+}
+
+.hs-unlock-form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.hs-unlock-input {
+    width: 100%;
+    box-sizing: border-box;
+    font-size: 28px;
+    letter-spacing: 8px;
+    text-align: center;
+}
+
+.hs-pin-pad {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+}
+
+.hs-pin-pad[hidden] {
+    display: none;
+}
+
+.hs-pin-key {
+    height: 52px;
+    width: 100%;
+    font-size: 24px;
+    border-radius: 18px;
+}
+
+/* With the keypad showing, its ✓ key submits; the plain button stays for keyboards without JS. */
+.hs-pin-pad:not([hidden]) ~ .hs-unlock-submit {
+    display: none;
+}
+
+.hs-unlock-submit {
+    align-self: stretch;
+    height: 52px;
+    font-size: 17px;
+}

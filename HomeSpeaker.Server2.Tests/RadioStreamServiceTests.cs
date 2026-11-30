@@ -107,7 +107,7 @@ public sealed class RadioStreamServiceTests : IAsyncDisposable
     [Fact]
     public async Task DownloadedImageIsSavedUnderAUniqueName()
     {
-        byte[] png = [0x89, 0x50, 0x4E, 0x47, 1, 2, 3];
+        byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
         var service = await createServiceAsync(respondWith(png, "image/png"));
 
         var first = await service.CreateStreamAsync("KBAQ", "http://example.com/kbaq", faviconUrl: "http://images.example/kbaq.png");
@@ -132,6 +132,45 @@ public sealed class RadioStreamServiceTests : IAsyncDisposable
         var stream = await service.CreateStreamAsync("KBAQ", "http://example.com/kbaq", faviconUrl: "http://192.168.1.1/");
 
         Assert.Null(stream.FaviconFileName);
+        Assert.Empty(faviconFiles());
+    }
+
+    [Theory]
+    [InlineData("image/png")]
+    [InlineData("image/svg+xml")]
+    public async Task ADownloadLabelledAsAnImageButNotOneIsNotSaved(string contentType)
+    {
+        var service = await createServiceAsync(respondWith("<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>"u8.ToArray(), contentType));
+
+        var stream = await service.CreateStreamAsync("KBAQ", "http://example.com/kbaq", faviconUrl: "http://images.example/logo.png");
+
+        Assert.Null(stream.FaviconFileName);
+        Assert.Empty(faviconFiles());
+    }
+
+    [Fact]
+    public async Task TheSavedExtensionComesFromTheBytesNotTheContentType()
+    {
+        var service = await createServiceAsync(respondWith([0xFF, 0xD8, 0xFF, 0xE0, 1, 2], "image/png"));
+
+        var stream = await service.CreateStreamAsync("KBAQ", "http://example.com/kbaq", faviconUrl: "http://images.example/logo.png");
+
+        Assert.EndsWith(".jpg", stream.FaviconFileName, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnUploadThatIsNotAnImageIsNotSaved()
+    {
+        var service = await createServiceAsync();
+        var body = "<html><script>alert(1)</script></html>"u8.ToArray();
+        using var content = new MemoryStream(body);
+        var file = new Microsoft.AspNetCore.Http.FormFile(content, 0, body.Length, "file", "logo.png")
+        {
+            Headers = new Microsoft.AspNetCore.Http.HeaderDictionary(),
+            ContentType = "image/png",
+        };
+
+        Assert.Null(await service.UploadFaviconAsync(file));
         Assert.Empty(faviconFiles());
     }
 
@@ -176,7 +215,7 @@ public sealed class RadioStreamServiceTests : IAsyncDisposable
     [Fact]
     public async Task UpdateWithADownloadedImageReplacesTheOldFile()
     {
-        var service = await createServiceAsync(respondWith([1, 2, 3], "image/webp"));
+        var service = await createServiceAsync(respondWith("RIFF\0\0\0\0WEBPVP8 "u8.ToArray(), "image/webp"));
         writeFavicon("old.png");
         var stream = await service.CreateStreamAsync("KBAQ", "http://example.com/kbaq", faviconFileName: "old.png");
 

@@ -1,4 +1,3 @@
-using System.Security.Claims;
 using HomeSpeaker.Server2.Settings;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
@@ -15,27 +14,30 @@ public static class AdminEndpoints
             HttpContext context,
             IConfiguration configuration,
             PinAttemptLimiter limiter,
+            TimeProvider timeProvider,
             [FromForm] string? pin,
             [FromForm] string? returnUrl) =>
         {
             var safeUrl = AdminPin.SafeReturnUrl(returnUrl);
             var encodedUrl = Uri.EscapeDataString(safeUrl);
-            var clientKey = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            var clientKey = PinAttemptLimiter.ClientKey(context.Connection.RemoteIpAddress);
+            var storedHash = configuration[AdminPin.ConfigKey];
 
-            if (limiter.IsLocked(clientKey))
+            // The limiter takes this guess's slot before the hash runs, so parallel guesses all count.
+            var result = await limiter.CheckAsync(
+                clientKey,
+                () => pin is not null && AdminPin.Verify(pin, storedHash),
+                context.RequestAborted);
+            switch (result)
             {
-                return Results.Redirect($"/unlock?error=locked&returnUrl={encodedUrl}");
+                case PinCheckResult.Locked:
+                    return Results.Redirect($"/unlock?error=locked&returnUrl={encodedUrl}");
+                case PinCheckResult.Wrong:
+                    return Results.Redirect($"/unlock?error=1&returnUrl={encodedUrl}");
             }
 
-            if (pin is null || !AdminPin.Verify(pin, configuration[AdminPin.ConfigKey]))
-            {
-                limiter.RecordFailure(clientKey);
-                return Results.Redirect($"/unlock?error=1&returnUrl={encodedUrl}");
-            }
-
-            limiter.Reset(clientKey);
-            var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, "admin")], AdminPinHandler.SchemeName);
-            await context.SignInAsync(AdminPinHandler.SchemeName, new ClaimsPrincipal(identity), new AuthenticationProperties { IsPersistent = true });
+            var principal = AdminSession.CreatePrincipal(storedHash, timeProvider.GetUtcNow());
+            await context.SignInAsync(AdminPinHandler.SchemeName, principal, new AuthenticationProperties { IsPersistent = true });
             return Results.Redirect(safeUrl);
         });
 

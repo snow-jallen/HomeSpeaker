@@ -10,6 +10,8 @@
 @inject IAppRestarter Restarter
 @inject NavigationManager Navigation
 @inject ILogger<Setup> Logger
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthenticationState
+@inject Microsoft.AspNetCore.Authorization.IAuthorizationService Authorization
 
 <PageTitle>Set up HomeSpeaker</PageTitle>
 
@@ -135,12 +137,26 @@
     };
 
     /// <summary>Saves the valid changes for this step's fields; false when a field of this step is invalid.</summary>
-    private bool saveStep()
+    private async Task<bool> saveStep()
     {
+        // This circuit may predate a PIN being set or changed: authorize every save, not just the page load.
+        if (!await AdminGate.IsAllowedAsync(AuthenticationState, Authorization))
+        {
+            (status, statusIsError) = (AdminGate.DeniedMessage, true);
+            return false;
+        }
+
         try
         {
-            var changes = editor.ValidChanges().Where(c => inStep(c.Key, step)).ToDictionary(c => c.Key, c => c.Value, StringComparer.OrdinalIgnoreCase);
+            var stepChanges = editor.ValidChanges().Where(c => inStep(c.Key, step)).ToDictionary(c => c.Key, c => c.Value, StringComparer.OrdinalIgnoreCase);
+            var secrets = SavedSecretPolicy.Apply(Config, Services.GetService<SqliteSettingsStore>()?.LoadAll() ?? new Dictionary<string, string>(), stepChanges);
+            var changes = secrets.Changes;
             var errors = editor.Errors.Where(e => inStep(e.Key, step)).ToDictionary(e => e.Key, e => e.Value, StringComparer.OrdinalIgnoreCase);
+            foreach (var (key, message) in secrets.Errors)
+            {
+                errors[key] = message;
+            }
+
             var pending = editor.Values.Where(v => errors.ContainsKey(v.Key)).ToList();
             if (changes.Count > 0)
             {
@@ -166,7 +182,7 @@
                 return false;
             }
 
-            status = null;
+            (status, statusIsError) = secrets.Notes.Count > 0 ? (string.Join(" ", secrets.Notes), false) : (null, false);
             return true;
         }
         catch (InvalidOperationException ex)
@@ -177,12 +193,12 @@
         }
     }
 
-    private void next()
+    private async Task next()
     {
         busy = true;
         try
         {
-            if (!saveStep())
+            if (!await saveStep())
             {
                 return;
             }
@@ -222,6 +238,12 @@
 
     private async Task finish()
     {
+        if (!await AdminGate.IsAllowedAsync(AuthenticationState, Authorization))
+        {
+            (status, statusIsError) = (AdminGate.DeniedMessage, true);
+            return;
+        }
+
         busy = true;
         try
         {

@@ -86,6 +86,26 @@ public sealed class BleScanCycleTests
         Assert.Empty(store.All);
     }
 
+    [Theory]
+    [InlineData("s3cret", "s3cret")]
+    [InlineData(null, null)]
+    [InlineData("  ", null)]
+    public async Task Sender_SendsTheHubToken_OnlyWhenConfigured(string? configured, string? expected)
+    {
+        string? sentToken = "not sent";
+        var handler = new FakeHttpMessageHandler((request, _) =>
+        {
+            sentToken = request.Headers.TryGetValues(HubToken.HeaderName, out var values) ? values.Single() : null;
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        });
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [HubToken.ConfigKey] = configured }).Build();
+        var sender = new HubReadingSender(new FakeHttpClientFactory(new HttpClient(handler)), NullLogger<HubReadingSender>.Instance, configuration);
+
+        await sender.SendAsync(new Uri("https://kitchen.example/"), [new SensorReading { Mac = BoysMac, Name = "GVH5100_1776", ObservedAt = start.UtcDateTime }], CancellationToken.None);
+
+        Assert.Equal(expected, sentToken);
+    }
+
     [Fact]
     public async Task Sender_RejectedBatch_IsNotResent()
     {

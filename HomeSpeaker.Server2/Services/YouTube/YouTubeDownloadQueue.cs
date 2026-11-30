@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using YoutubeExplode.Videos;
 
 namespace HomeSpeaker.Server2.Services.YouTube;
 
@@ -8,6 +9,12 @@ namespace HomeSpeaker.Server2.Services.YouTube;
 /// </summary>
 public sealed class YouTubeDownloadQueue : BackgroundService
 {
+    /// <summary>
+    /// At most this many videos wait or download at once (one full playlist link, <see cref="YoutubeService.MaxPlaylistVideos"/>).
+    /// The queue is reachable from the open REST API, so it is bounded.
+    /// </summary>
+    public const int MaxPending = YoutubeService.MaxPlaylistVideos;
+
     private const int FinishedToKeep = 200;
 
     private readonly Channel<YouTubeDownload> pending = Channel.CreateUnbounded<YouTubeDownload>(new UnboundedChannelOptions { SingleReader = true });
@@ -47,33 +54,57 @@ public sealed class YouTubeDownloadQueue : BackgroundService
 
     /// <summary>
     /// Queues the requests, skipping any video already waiting, downloading or saved (pasting a playlist
-    /// again only retries the ones that failed or were cancelled). Returns how many were added.
+    /// again only retries the ones that failed or were cancelled). Returns how many were added; see
+    /// <see cref="TryEnqueue"/> for what was refused.
     /// </summary>
-    public int Enqueue(IEnumerable<YouTubeDownloadRequest> requests)
+    public int Enqueue(IEnumerable<YouTubeDownloadRequest> requests) => TryEnqueue(requests).Added;
+
+    /// <summary>
+    /// Like <see cref="Enqueue"/>, but says what was refused: requests whose id isn't a YouTube video id, and those past
+    /// <see cref="MaxPending"/> videos waiting or downloading.
+    /// </summary>
+    public YouTubeEnqueueResult TryEnqueue(IEnumerable<YouTubeDownloadRequest> requests)
     {
-        var added = 0;
+        ArgumentNullException.ThrowIfNull(requests);
+        int added = 0, invalid = 0, overCapacity = 0;
         lock (gate)
         {
-            foreach (var request in requests)
+            var active = items.Count(i => i.Status is YouTubeDownloadStatus.Queued or YouTubeDownloadStatus.Downloading);
+            foreach (var submitted in requests)
             {
+                if (submitted is null || VideoId.TryParse(submitted.VideoId) is not { } id || string.IsNullOrWhiteSpace(submitted.Title))
+                {
+                    invalid++;
+                    continue;
+                }
+
+                // TryParse also takes a watch URL; queue the bare id so the duplicate check sees one video once.
+                var request = submitted with { VideoId = id.Value };
                 if (items.Any(i => i.VideoId == request.VideoId && i.Status is not (YouTubeDownloadStatus.Failed or YouTubeDownloadStatus.Cancelled)))
                 {
+                    continue;
+                }
+
+                if (active >= MaxPending)
+                {
+                    overCapacity++;
                     continue;
                 }
 
                 var item = new YouTubeDownload(request);
                 items.Add(item);
                 pending.Writer.TryWrite(item);
+                active++;
                 added++;
             }
         }
 
         if (added > 0)
         {
-            Changed?.Invoke();
+            notifyChanged();
         }
 
-        return added;
+        return new YouTubeEnqueueResult(added, invalid, overCapacity);
     }
 
     /// <summary>Stops the download in progress and drops everything still waiting.</summary>
@@ -89,7 +120,7 @@ public sealed class YouTubeDownloadQueue : BackgroundService
             current?.Cancel();
         }
 
-        Changed?.Invoke();
+        notifyChanged();
     }
 
     public void ClearFinished()
@@ -99,7 +130,7 @@ public sealed class YouTubeDownloadQueue : BackgroundService
             items.RemoveAll(i => i.IsFinished);
         }
 
-        Changed?.Invoke();
+        notifyChanged();
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -118,7 +149,7 @@ public sealed class YouTubeDownloadQueue : BackgroundService
                 current = cancel;
             }
 
-            Changed?.Invoke();
+            notifyChanged();
             await runAsync(item, cancel.Token, stoppingToken);
 
             lock (gate)
@@ -127,7 +158,20 @@ public sealed class YouTubeDownloadQueue : BackgroundService
                 trimFinished();
             }
 
+            notifyChanged();
+        }
+    }
+
+    // A page's handler that throws must not stop the downloads (or, from ExecuteAsync, the host).
+    private void notifyChanged()
+    {
+        try
+        {
             Changed?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "A YouTube download queue subscriber failed");
         }
     }
 
@@ -135,7 +179,7 @@ public sealed class YouTubeDownloadQueue : BackgroundService
     {
         try
         {
-            var downloaded = await downloader.DownloadAsync(item.Request, new ItemProgress(item, () => Changed?.Invoke()), cancellationToken);
+            var downloaded = await downloader.DownloadAsync(item.Request, new ItemProgress(item, notifyChanged), cancellationToken);
             item.Progress = 1;
             item.Status = downloaded ? YouTubeDownloadStatus.Done : YouTubeDownloadStatus.AlreadyHad;
         }

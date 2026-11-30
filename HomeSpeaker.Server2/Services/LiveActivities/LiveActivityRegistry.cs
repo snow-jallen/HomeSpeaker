@@ -11,6 +11,12 @@ public sealed class LiveActivityRegistry
     /// <summary>iOS ends a Live Activity after 8 hours and removes it from the lock screen 4 hours later.</summary>
     public static readonly TimeSpan RegistrationLifetime = TimeSpan.FromHours(12);
 
+    /// <summary>
+    /// More Live Activities than a household runs at once. The registration endpoint is open, so the set is bounded:
+    /// registering one more drops the oldest.
+    /// </summary>
+    public const int MaxRegistrations = 50;
+
     private const int MaxActivityIdLength = 200;
 
     private readonly ConcurrentDictionary<string, LiveActivityRegistration> registrations = new(StringComparer.Ordinal);
@@ -36,7 +42,7 @@ public sealed class LiveActivityRegistry
         }
 
         var now = timeProvider.GetUtcNow();
-        return registrations.AddOrUpdate(
+        var registration = registrations.AddOrUpdate(
             normalizedId,
             id => new LiveActivityRegistration(id, normalizedToken, now, now + RegistrationLifetime),
             (id, existing) =>
@@ -52,6 +58,27 @@ public sealed class LiveActivityRegistry
                     ? existing
                     : new LiveActivityRegistration(id, normalizedToken, existing.RegisteredAt, existing.ExpiresAt);
             });
+        trim(registration);
+        return registration;
+    }
+
+    // Drops expired registrations, then the oldest ones, until at most MaxRegistrations remain (never the one just added).
+    private void trim(LiveActivityRegistration keep)
+    {
+        if (registrations.Count <= MaxRegistrations)
+        {
+            return;
+        }
+
+        var surplus = GetActive().Count - MaxRegistrations;
+        foreach (var oldest in registrations.Values
+            .Where(r => !ReferenceEquals(r, keep))
+            .OrderBy(r => r.RegisteredAt)
+            .Take(Math.Max(0, surplus))
+            .ToList())
+        {
+            Remove(oldest);
+        }
     }
 
     /// <summary>Removes an activity. Returns false when it wasn't registered.</summary>

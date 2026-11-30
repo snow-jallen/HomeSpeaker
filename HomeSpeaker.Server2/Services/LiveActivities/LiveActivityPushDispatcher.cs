@@ -11,6 +11,9 @@ public sealed class LiveActivityPushDispatcher
     /// <summary>How long to wait before retrying an activity after a transient APNs failure.</summary>
     public static readonly TimeSpan TransientRetryDelay = TimeSpan.FromSeconds(30);
 
+    /// <summary>At most this many APNs pushes are in flight at once.</summary>
+    public const int MaxParallelPushes = 4;
+
     private readonly LiveActivityRegistry registry;
     private readonly ILiveActivityPushSender sender;
     private readonly PushNotificationOptions options;
@@ -56,7 +59,7 @@ public sealed class LiveActivityPushDispatcher
         return true;
     }
 
-    /// <summary>Sends whatever pushes <paramref name="current"/> calls for, in parallel.</summary>
+    /// <summary>Sends whatever pushes <paramref name="current"/> calls for, up to <see cref="MaxParallelPushes"/> at a time.</summary>
     public async Task ProcessAsync(PlayerStatusSnapshot current, CancellationToken cancellationToken)
     {
         if (!HasWork())
@@ -65,17 +68,37 @@ public sealed class LiveActivityPushDispatcher
         }
 
         var now = timeProvider.GetUtcNow();
-        var pushes = new List<Task>();
+        var due = new List<(LiveActivityRegistration Registration, LiveActivityPushPlan Plan)>();
         foreach (var registration in registry.GetActive())
         {
-            var plan = LiveActivityPushPlanner.Plan(registration.Push, current, now);
-            if (plan is not null)
+            if (LiveActivityPushPlanner.Plan(registration.Push, current, now) is { } plan)
             {
-                pushes.Add(sendAsync(registration, plan, current, now, cancellationToken));
+                due.Add((registration, plan));
             }
         }
 
+        // Start them in order, never more than MaxParallelPushes outstanding (the sends observe cancellation themselves).
+        using var slots = new SemaphoreSlim(MaxParallelPushes);
+        var pushes = new List<Task>(due.Count);
+        foreach (var (registration, plan) in due)
+        {
+            await slots.WaitAsync(CancellationToken.None);
+            pushes.Add(sendInSlotAsync(registration, plan));
+        }
+
         await Task.WhenAll(pushes);
+
+        async Task sendInSlotAsync(LiveActivityRegistration registration, LiveActivityPushPlan plan)
+        {
+            try
+            {
+                await sendAsync(registration, plan, current, now, cancellationToken);
+            }
+            finally
+            {
+                slots.Release();
+            }
+        }
     }
 
     private async Task sendAsync(

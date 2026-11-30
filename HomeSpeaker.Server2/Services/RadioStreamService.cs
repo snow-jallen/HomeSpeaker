@@ -214,27 +214,32 @@ public class RadioStreamService
         cache.Remove(CACHE_KEY);
     }
 
+    // Uploads reach here from the unauthenticated REST API: the declared type is only a first filter, the bytes must
+    // be a JPEG, PNG, GIF, WebP or ICO (FaviconImage), and the extension comes from what they are.
     public async Task<string?> UploadFaviconAsync(IFormFile file)
     {
-        if (!AllowedImageTypes.Contains(file.ContentType))
+        if (!AllowedImageTypes.Contains(file.ContentType) || file.Length > MaxFaviconBytes)
         {
             return null;
         }
 
-        if (file.Length > MaxFaviconBytes)
+        byte[]? bytes;
+        await using (var upload = file.OpenReadStream())
         {
+            bytes = await FaviconImage.ReadAtMostAsync(upload, MaxFaviconBytes, CancellationToken.None);
+        }
+
+        if (bytes is null || FaviconImage.DetectExtension(bytes) is not { } extension)
+        {
+            logger.LogWarning("Not saving uploaded favicon {FileName}: it isn't a JPEG, PNG, GIF, WebP or ICO image", file.FileName);
             return null;
         }
 
-        var extension = getExtensionFromContentType(file.ContentType) ?? ".png";
         var baseName = getSafeFileName(Path.GetFileNameWithoutExtension(file.FileName));
         var uniqueName = baseName + Guid.NewGuid().ToString("N")[..8] + extension;
 
         Directory.CreateDirectory(faviconsDirectory);
-
-        var filePath = Path.Combine(faviconsDirectory, uniqueName);
-        using var stream = File.Create(filePath);
-        await file.CopyToAsync(stream);
+        await File.WriteAllBytesAsync(Path.Combine(faviconsDirectory, uniqueName), bytes);
 
         logger.LogInformation("Uploaded favicon saved as {FileName}", uniqueName);
         return uniqueName;
@@ -284,7 +289,9 @@ public class RadioStreamService
 
     // FaviconUrl reaches here from the unauthenticated REST API, so only a small image is saved:
     // an allowed image content type, at most MaxFaviconBytes (enforced while streaming, not just from
-    // Content-Length), within downloadTimeout. Anything else returns null and the caller keeps the current art.
+    // Content-Length), within downloadTimeout, whose bytes are a JPEG, PNG, GIF, WebP or ICO. The HttpClient
+    // (PublicOnlyHttpHandler, see Program.cs) only connects to public internet addresses, so the URL can't read
+    // anything on the speaker or the LAN. Anything else returns null and the caller keeps the current art.
     private async Task<string?> downloadFaviconAsync(string streamName, string faviconUrl)
     {
         try
@@ -309,15 +316,25 @@ public class RadioStreamService
                 return null;
             }
 
-            var bytes = await readAtMostAsync(response.Content, MaxFaviconBytes, timeout.Token);
+            byte[]? bytes;
+            await using (var body = await response.Content.ReadAsStreamAsync(timeout.Token))
+            {
+                bytes = await FaviconImage.ReadAtMostAsync(body, MaxFaviconBytes, timeout.Token);
+            }
+
             if (bytes is null)
             {
                 logger.LogWarning("Not saving favicon from {Url} for {StreamName}: the body is over {Limit} bytes", faviconUrl, streamName, MaxFaviconBytes);
                 return null;
             }
 
+            if (FaviconImage.DetectExtension(bytes) is not { } extension)
+            {
+                logger.LogWarning("Not saving favicon from {Url} for {StreamName}: labelled {ContentType} but isn't a JPEG, PNG, GIF, WebP or ICO image", faviconUrl, streamName, contentType);
+                return null;
+            }
+
             // A unique name, like uploads, so two streams whose names sanitize alike never overwrite each other's art
-            var extension = getExtensionFromContentType(contentType.ToLowerInvariant()) ?? ".png";
             var safeFileName = getSafeFileName(streamName) + Guid.NewGuid().ToString("N")[..8] + extension;
             var faviconPath = Path.Combine(faviconsDirectory, safeFileName);
 
@@ -333,26 +350,6 @@ public class RadioStreamService
             logger.LogWarning(ex, "Failed to download favicon from {Url} for {StreamName}", faviconUrl, streamName);
             return null;
         }
-    }
-
-    // Reads the body into memory, giving up (null) as soon as it passes maxBytes.
-    private static async Task<byte[]?> readAtMostAsync(HttpContent content, long maxBytes, CancellationToken cancellationToken)
-    {
-        await using var source = await content.ReadAsStreamAsync(cancellationToken);
-        using var buffer = new MemoryStream();
-        var chunk = new byte[81920];
-        int read;
-        while ((read = await source.ReadAsync(chunk, cancellationToken)) > 0)
-        {
-            if (buffer.Length + read > maxBytes)
-            {
-                return null;
-            }
-
-            await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken);
-        }
-
-        return buffer.ToArray();
     }
 
     // The REST API can point several streams at one file, so a stream only owns its file once no other stream uses it.
@@ -393,20 +390,6 @@ public class RadioStreamService
         var invalid = Path.GetInvalidFileNameChars();
         var safeName = string.Join("_", name.Split(invalid));
         return safeName.ToLowerInvariant().Replace(" ", "_");
-    }
-
-    private string? getExtensionFromContentType(string? contentType)
-    {
-        return contentType switch
-        {
-            "image/png" => ".png",
-            "image/jpeg" => ".jpg",
-            "image/gif" => ".gif",
-            "image/x-icon" => ".ico",
-            "image/vnd.microsoft.icon" => ".ico",
-            "image/webp" => ".webp",
-            _ => ".png"
-        };
     }
 
     private async Task<int> getNextDisplayOrderAsync()

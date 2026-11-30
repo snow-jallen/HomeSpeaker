@@ -137,6 +137,38 @@ public sealed class BluetoothTemperatureEndpointTests
     }
 
     [Fact]
+    public async Task ReadingMoreThan30SecondsAhead_Returns400()
+    {
+        using var factory = hub();
+        using var client = factory.CreateClient();
+
+        var response = await client.PostAsJsonAsync(readingsUri, new[] { reading(BoysMac, 20, 100, at: DateTime.UtcNow.AddSeconds(90)) });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(null, HttpStatusCode.Forbidden)]
+    [InlineData("wrong", HttpStatusCode.Forbidden)]
+    [InlineData("hub-secret", HttpStatusCode.NoContent)]
+    public async Task Readings_WithAHubToken_NeedTheHeader(string? sent, HttpStatusCode expected)
+    {
+        using var factory = hub().WithSettings(new Dictionary<string, string?> { ["Temperature:HubToken"] = "hub-secret" });
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, readingsUri) { Content = JsonContent.Create(new[] { reading(BoysMac, 20, 100) }) };
+        if (sent is not null)
+        {
+            request.Headers.Add("X-HomeSpeaker-Hub-Token", sent);
+        }
+
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal(expected, response.StatusCode);
+        var sensors = await client.GetFromJsonAsync<SensorReading[]>(new Uri("/api/temperature/sensors", UriKind.Relative));
+        Assert.Equal(expected == HttpStatusCode.NoContent ? 1 : 0, sensors!.Length);
+    }
+
+    [Fact]
     public async Task ReadingsPersist_AcrossRestart()
     {
         using var first = hub();

@@ -1,6 +1,10 @@
 namespace HomeSpeaker.Server2.Services.AlbumArt;
 
-/// <summary>Fetches a chosen cover over http(s), at most <see cref="MaxBytes"/>, and accepts it only if its bytes are a JPEG or PNG.</summary>
+/// <summary>
+/// Fetches a chosen cover over http(s), at most <see cref="MaxBytes"/>, and accepts it only if its bytes are a JPEG or PNG.
+/// The URL can be pasted by anyone with the review page open, so its HttpClient (<see cref="AlbumArtHttp.DownloadClientName"/>,
+/// registered in Program.cs) uses <see cref="Security.PublicOnlyHttpHandler"/>: it never connects to the speaker itself or the LAN.
+/// </summary>
 public sealed class AlbumArtDownloader
 {
     public const int MaxBytes = 5 * 1024 * 1024;

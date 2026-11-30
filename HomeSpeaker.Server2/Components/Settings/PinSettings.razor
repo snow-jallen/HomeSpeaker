@@ -4,6 +4,9 @@
 @inject IConfiguration Config
 @inject IServiceProvider Services
 @inject ILogger<PinSettings> Logger
+@inject PinAttemptLimiter Limiter
+@inject AuthenticationStateProvider AuthenticationState
+@inject Microsoft.AspNetCore.Authorization.IAuthorizationService Authorization
 
 <section class="glass-card hs-settings-section" aria-labelledby="settingsPinTitle">
     <header class="glass-card-header">
@@ -22,6 +25,13 @@
     else
     {
         <div class="glass-form-grid">
+            @if (pinSet)
+            {
+                <label class="glass-field">
+                    <span>Current PIN</span>
+                    <input class="glass-input" type="password" inputmode="numeric" autocomplete="current-password" maxlength="12" @bind="current" />
+                </label>
+            }
             <label class="glass-field">
                 <span>@(pinSet ? "New PIN" : "PIN")</span>
                 <input class="glass-input" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" @bind="pin" />
@@ -32,13 +42,12 @@
             </label>
         </div>
         <div class="hs-settings-buttons">
-            <button type="button" class="glass-btn" @onclick="setPin">
+            <button type="button" class="glass-btn" @onclick="setPin" disabled="@busy">
                 <i class="fas fa-key" aria-hidden="true"></i> @(pinSet ? "Change PIN" : "Set PIN")
             </button>
             @if (pinSet)
             {
-                <button type="button" class="glass-btn glass-btn--danger" @onclick="clearPin" disabled="@(!unlocked)"
-                        title="@(unlocked ? "Remove the PIN" : "Unlock with the PIN first")">
+                <button type="button" class="glass-btn glass-btn--danger" @onclick="clearPin" disabled="@busy" title="Remove the PIN (type the current PIN first)">
                     <i class="fas fa-lock-open" aria-hidden="true"></i> Remove PIN
                 </button>
             }
@@ -47,7 +56,13 @@
 
     @if (message is not null)
     {
-        <p class="@(isError ? "hs-settings-error" : "glass-hint")" role="status">@message</p>
+        <p class="@(isError ? "hs-settings-error" : "glass-hint")" role="status">
+            @message
+            @if (needsUnlock)
+            {
+                <a href="/unlock?returnUrl=%2Fsettings">Unlock</a>
+            }
+        </p>
     }
 
     @if (pinSet && unlocked)
@@ -61,15 +76,20 @@
 </section>
 
 @code {
+    // Guesses of the current PIN here share the limiter with /unlock (the circuit has no client address of its own).
+    private const string LimiterKey = "settings-page";
+
     [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
 
+    private string? current;
     private string? pin;
     private string? confirm;
     private string? message;
     private bool isError;
     private bool unlocked;
     private bool overridden;
-    private bool setHere;
+    private bool busy;
+    private bool needsUnlock;
 
     private bool pinSet => AdminPin.IsSet(Config);
 
@@ -84,15 +104,8 @@
         }
     }
 
-    private void setPin()
+    private async Task setPin()
     {
-        // Changing someone else's PIN needs the unlock; this circuit may predate it being set.
-        if (pinSet && !unlocked && !setHere)
-        {
-            show("Unlock with the current PIN before changing it.", error: true);
-            return;
-        }
-
         if (!AdminPin.IsValidFormat(pin))
         {
             show("The PIN must be 4 to 12 digits.", error: true);
@@ -105,18 +118,24 @@
             return;
         }
 
+        var hadPin = pinSet;
+        if (!await authorizeAsync() || (hadPin && !await currentPinMatchesAsync()))
+        {
+            return;
+        }
+
         if (save(AdminPin.Hash(pin!)))
         {
-            setHere = true;
-            show(unlocked ? "PIN saved." : "PIN saved. You'll need it the next time you open Settings.", error: false);
+            // The new PIN ends every admin session, this one included, so the next save needs an unlock.
+            needsUnlock = true;
+            show(hadPin ? "PIN changed. Unlock with the new PIN to change more settings." : "PIN saved. Unlock with it to change more settings.", error: false);
         }
     }
 
-    private void clearPin()
+    private async Task clearPin()
     {
-        if (!unlocked)
+        if (!await authorizeAsync() || !await currentPinMatchesAsync())
         {
-            show("Unlock with the current PIN before removing it.", error: true);
             return;
         }
 
@@ -126,12 +145,53 @@
         }
     }
 
+    // This circuit may predate the PIN being set or changed: authorize every change, not just the page load.
+    private async Task<bool> authorizeAsync()
+    {
+        if (await AdminGate.IsAllowedAsync(AuthenticationState, Authorization))
+        {
+            return true;
+        }
+
+        needsUnlock = true;
+        show(AdminGate.DeniedMessage, error: true);
+        return false;
+    }
+
+    // Changing or removing a PIN needs the PIN itself, not just an unlocked browser someone walked away from.
+    private async Task<bool> currentPinMatchesAsync()
+    {
+        busy = true;
+        try
+        {
+            var typed = current;
+            var storedHash = Config[AdminPin.ConfigKey];
+            var result = await Limiter.CheckAsync(LimiterKey, () => typed is not null && AdminPin.Verify(typed, storedHash));
+            current = null;
+            switch (result)
+            {
+                case PinCheckResult.Correct:
+                    return true;
+                case PinCheckResult.Locked:
+                    show("Too many wrong PINs. Wait a minute and try again.", error: true);
+                    return false;
+                default:
+                    show("The current PIN is wrong.", error: true);
+                    return false;
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
     private bool save(string? hash)
     {
         try
         {
             SettingsWriter.Save(new Dictionary<string, string?> { [AdminPin.ConfigKey] = hash });
-            pin = confirm = null;
+            current = pin = confirm = null;
             return true;
         }
         catch (InvalidOperationException ex)
