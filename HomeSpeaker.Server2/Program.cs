@@ -96,7 +96,6 @@ builder.Services.AddScoped<HomeSpeaker.Server2.Services.Anchors.RemoteAnchorStor
 
 // Reads Anchors:Source on every call, so changing the source in settings reaches pages that are already open.
 builder.Services.AddScoped<HomeSpeaker.Server2.Services.Anchors.IAnchorStore, HomeSpeaker.Server2.Services.Anchors.AnchorStoreSelector>();
-builder.Services.AddSignalR();
 // Services that live as long as a Blazor circuit (days, on a kiosk) take IDbContextFactory<MusicContext> and open a
 // short-lived context per operation. AddDbContextFactory also registers MusicContext itself as scoped, so
 // request-scoped code (endpoints, the health check, background scopes) keeps injecting MusicContext.
