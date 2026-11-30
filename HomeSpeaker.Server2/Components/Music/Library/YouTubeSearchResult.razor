@@ -1,6 +1,7 @@
 @using HomeSpeaker.Server2.Services.YouTube
 @inject ILogger<YouTubeSearchResult> logger
 @inject HomeSpeakerService svc
+@inject HomeSpeaker.Server2.Services.Ui.ToastState Toasts
 
 @if (SearchResult == null)
 {
@@ -11,19 +12,24 @@ else
     <div class="glass-row">
         <img class="glass-row-art glass-row-art--wide" src="@SearchResult.Thumbnail" alt="" loading="lazy">
         <div class="glass-row-text">
-            <a class="glass-row-title" href="@SearchResult.Url">@SearchResult.Title</a>
-            <div class="glass-row-sub">by @SearchResult.Author (@SearchResult.Duration)</div>
+            @* Plain text: a same-tab link would strand the kiosk on youtube.com with no address bar or back button. *@
+            <div class="glass-row-title">@SearchResult.Title</div>
+            <div class="glass-row-sub">
+                by @SearchResult.Author (@SearchResult.Duration)
+                <a class="not-kiosk youtube-open-link" href="@SearchResult.Url" target="_blank" rel="noopener noreferrer"
+                   aria-label="@($"Open {SearchResult.Title} on YouTube (new tab)")">YouTube <i class="fas fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
+            </div>
         </div>
         <div class="glass-row-actions">
             @if (isStreaming)
             {
-                <button class="hs-icon-btn hs-icon-btn--filled" @onclick=stopStreamAsync title="Stop" aria-label="Stop">
+                <button type="button" class="hs-icon-btn hs-icon-btn--filled" @onclick=stopStreamAsync title="Stop" aria-label="Stop">
                     <i class="fas fa-stop" aria-hidden="true"></i>
                 </button>
             }
             else
             {
-                <button class="hs-icon-btn hs-icon-btn--filled" @onclick=playStreamAsync title="Preview" aria-label="Preview">
+                <button class="hs-icon-btn hs-icon-btn--filled" @onclick=playStreamAsync title="Play on the speaker" aria-label="@($"Play {SearchResult.Title} on the speaker")">
                     <i class="fas fa-play" aria-hidden="true"></i>
                 </button>
             }
@@ -81,6 +87,7 @@ else
         {
             logger.LogError(ex, "Error streaming {title}", SearchResult?.Title);
             isStreaming = false;
+            Toasts.Error($"Couldn't play {SearchResult?.Title}");
         }
     }
 
@@ -93,6 +100,7 @@ else
         catch (Exception ex)
         {
             logger.LogError(ex, "Error stopping stream");
+            Toasts.Error("Couldn't stop playback");
         }
         finally
         {
