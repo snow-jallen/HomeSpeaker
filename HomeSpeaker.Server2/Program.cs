@@ -120,6 +120,9 @@ builder.Services.AddScoped<PlaylistService>();
 builder.Services.AddScoped<HomeSpeaker.Server2.Services.PlaylistSuggestions.PlaylistSuggestionService>();
 builder.Services.AddScoped<AutoPlayService>();
 builder.Services.AddScoped<OfflineDownloadService>();
+builder.Services.AddScoped<HomeSpeaker.Server2.Services.PlayHistory.RecentlyPlayedService>();
+builder.Services.AddProblemDetails();
+builder.Services.AddOpenApi();
 builder.Services.AddSingleton<HomeSpeaker.Server2.Services.Anchors.AnchorChangeNotifier>();
 builder.Services.AddSingleton<HomeSpeaker.Server2.Services.Anchors.RemoteAnchorCache>();
 builder.Services.AddHttpClient(HomeSpeaker.Server2.Services.Anchors.RemoteAnchorStore.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(10));
@@ -365,6 +368,9 @@ if (!app.Environment.IsDevelopment())
     app.UseExceptionHandler("/Error");
 }
 
+// API errors are a generic problem+json (logged), never the exception text or the HTML error page.
+app.UseApiExceptionHandler();
+
 app.Logger.LogInformation("Starting HomeSpeaker.Server2");
 
 app.UseResponseCompression();
@@ -426,81 +432,11 @@ app.UseCors(LocalCorsPolicy);
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();
-app.MapGet("/api/features", (IConfiguration config, PhotoLibrary photos) => new
-{
-    TemperatureEnabled = FeatureFlags.TemperatureEnabled(config),
-    BloodSugarEnabled = FeatureFlags.BloodSugarEnabled(config),
-    ForecastEnabled = FeatureFlags.ForecastEnabled(config),
-    AnchorsEnabled = FeatureFlags.AnchorsEnabled(config),
-    PushEnabled = FeatureFlags.PushEnabled(config),
-    TemperatureUnit = TemperatureDisplay.UnitFrom(config) == TemperatureUnit.Celsius ? "C" : "F",
-    PhotosEnabled = photos.Count > 0
-});
+app.MapFeaturesApi();
 
 app.MapFeatureModules();
 
-// Recently played endpoint
-app.MapGet("/api/music/recently-played", async (MusicContext db, Mp3Library library, int limit = 20) =>
-{
-    try
-    {
-        var recentImpressions = await db.Impressions
-            .OrderByDescending(i => i.Timestamp)
-            .Take(limit)
-            .ToListAsync();
-
-        var songs = recentImpressions
-            .Select(i => library.Songs.FirstOrDefault(s => s.Path == i.SongPath))
-            .Where(s => s != null)
-            .Select(s => new
-            {
-                s!.SongId,
-                s!.Name,
-                s!.Path,
-                s!.Album,
-                s!.Artist
-            })
-            .ToList();
-
-        return Results.Ok(songs);
-    }
-    catch (Exception ex)
-    {
-        return Results.Problem($"Failed to get recently played: {ex.Message}");
-    }
-});
-
-// Music streaming endpoint for browser playback
-app.MapGet("/api/music/{songId:int}", (int songId, Mp3Library library, ILogger<Program> logger) =>
-{
-    logger.LogInformation("Streaming endpoint called for song ID: {SongId}", songId);
-    var song = library.Songs.FirstOrDefault(s => s.SongId == songId);
-    if (song == null)
-    {
-        logger.LogWarning("Song with ID {SongId} not found in library", songId);
-        return Results.NotFound($"Song with ID {songId} not found");
-    }
-
-    logger.LogInformation("Found song: {SongName} at path: {Path}", song.Name, song.Path);
-    if (!File.Exists(song.Path))
-    {
-        logger.LogWarning("Music file not found on disk: {Path}", song.Path);
-        return Results.NotFound($"Music file for song {songId} not found");
-    }
-
-    var fileInfo = new FileInfo(song.Path);
-    var mimeType = fileInfo.Extension.ToLower() switch
-    {
-        ".mp3" => "audio/mpeg",
-        ".wav" => "audio/wav",
-        ".flac" => "audio/flac",
-        ".m4a" => "audio/mp4",
-        _ => "application/octet-stream"
-    };
-
-    // Range requests (audio seeking) are handled, and validated, by the framework.
-    return Results.File(fileInfo.FullName, mimeType, enableRangeProcessing: true);
-});
+app.MapMusicApi();
 
 // Map HomeSpeaker REST API endpoints
 app.MapHomeSpeakerApi();
@@ -510,39 +446,12 @@ app.MapAdminApi();
 app.MapDiagnosticsApi();
 app.MapSettingsApi();
 
-// Stream image search endpoint
-app.MapGet("/api/streams/image-search", async (string q, ImageSearchService imageSearch) =>
+app.MapStreamImageApi();
+
+if (app.Environment.IsDevelopment())
 {
-    if (string.IsNullOrWhiteSpace(q))
-    {
-        return Results.BadRequest(new { Error = "Query is required" });
-    }
-
-    var results = await imageSearch.SearchAsync(q);
-    return Results.Ok(results);
-});
-
-// Stream image upload endpoint
-app.MapPost("/api/streams/upload-image", async (IFormFile file, RadioStreamService radioStreamService) =>
-{
-    if (!RadioStreamService.AllowedImageTypes.Contains(file.ContentType))
-    {
-        return Results.BadRequest(new { Error = "File must be an image (PNG, JPG, GIF, ICO, WebP)" });
-    }
-
-    if (file.Length > RadioStreamService.MaxFaviconBytes)
-    {
-        return Results.BadRequest(new { Error = "File must be under 2MB" });
-    }
-
-    var filename = await radioStreamService.UploadFaviconAsync(file);
-    if (filename == null)
-    {
-        return Results.Problem("Failed to save image");
-    }
-
-    return Results.Ok(new { Filename = filename });
-}).DisableAntiforgery();
+    app.MapOpenApi(); // /openapi/v1.json
+}
 
 // Map Blazor components for SSR and Interactive Server
 // Fingerprinted URLs (via @Assets in App.razor) so a deploy never leaves a browser on stale CSS/JS
