@@ -1,0 +1,10 @@
+/* On a phone the "Search these words" button would squeeze the input to a sliver; put it on its own line. */
+@media (max-width: 480px) {
+    .album-art-words {
+        flex-wrap: wrap;
+    }
+
+    .album-art-words > .glass-input {
+        flex: 1 1 100%;
+    }
+}

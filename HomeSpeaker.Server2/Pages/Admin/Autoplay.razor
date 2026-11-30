@@ -3,7 +3,8 @@
 @using HomeSpeaker.Server2.Models
 @inject AutoPlayService autoPlayService
 @inject HomeSpeakerService svc
-@inject IJSRuntime JsRuntime
+@inject HomeSpeaker.Server2.Services.Ui.ToastState Toasts
+@inject ILogger<Autoplay> Logger
 
 <PageTitle>Autoplay</PageTitle>
 
@@ -64,16 +65,34 @@
                     <div class="glass-list">
                         @foreach (var source in settings.Sources)
                         {
-                            <div class="glass-row">
+                            var missing = IsMissing(source);
+                            <div class="glass-row @(missing ? "autoplay-missing" : "")">
                                 <span class="glass-badge">@GetSourceTypeLabel(source.SourceType)</span>
                                 <div class="glass-row-text">
                                     <div class="glass-row-title" title="@source.DisplayName">@source.DisplayName</div>
+                                    @if (missing)
+                                    {
+                                        <div class="glass-row-sub">
+                                            <span class="glass-badge autoplay-missing-badge">Missing</span>
+                                            This @(source.SourceType == AutoPlaySourceType.Playlist ? "playlist" : "station") no longer exists, so autoplay skips it.
+                                        </div>
+                                    }
                                 </div>
                                 <div class="glass-row-actions">
-                                    <button type="button" class="hs-icon-btn hs-icon-btn--filled" @onclick="() => RemoveSource(source)"
-                                            title="Remove @source.DisplayName" aria-label="Remove @source.DisplayName">
-                                        <i class="fas fa-trash" aria-hidden="true"></i>
-                                    </button>
+                                    @if (missing)
+                                    {
+                                        <button type="button" class="glass-btn glass-btn--danger" @onclick="() => RemoveSource(source)"
+                                                aria-label="Remove @source.DisplayName">
+                                            Remove
+                                        </button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="hs-icon-btn hs-icon-btn--filled" @onclick="() => RemoveSource(source)"
+                                                title="Remove @source.DisplayName" aria-label="Remove @source.DisplayName">
+                                            <i class="fas fa-trash" aria-hidden="true"></i>
+                                        </button>
+                                    }
                                 </div>
                             </div>
                         }
@@ -210,19 +229,25 @@
 
         try
         {
-            await autoPlayService.SaveSettingsAsync(settings);
-            settings = await autoPlayService.GetSettingsAsync();
-            await JsRuntime.InvokeVoidAsync("alert", "Autoplay settings saved.");
+            if (await Toasts.RunAsync(() => autoPlayService.SaveSettingsAsync(settings), "Autoplay settings saved", "Couldn't save the autoplay settings"))
+            {
+                settings = await autoPlayService.GetSettingsAsync();
+            }
         }
         catch (Exception ex)
         {
-            await JsRuntime.InvokeVoidAsync("alert", $"Failed to save autoplay settings: {ex.Message}");
+            Logger.LogWarning(ex, "Reloading autoplay settings failed");
         }
         finally
         {
             isSaving = false;
         }
     }
+
+    // A source saved earlier whose playlist was deleted or renamed, or whose station was removed.
+    private bool IsMissing(AutoPlaySourceViewModel source) => source.SourceType == AutoPlaySourceType.Playlist
+        ? !playlistNames.Contains(source.PlaylistName ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+        : !streams.Any(s => s.Id == source.RadioStreamId);
 
     private static string GetSourceTypeLabel(AutoPlaySourceType sourceType) =>
         sourceType == AutoPlaySourceType.Playlist ? "Playlist" : "Stream";

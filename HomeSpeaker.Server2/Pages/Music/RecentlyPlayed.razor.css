@@ -1,0 +1,21 @@
+.recent-times {
+    margin-left: 6px;
+    padding: 1px 7px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.16);
+    font-size: 12px;
+    font-weight: 700;
+    vertical-align: middle;
+}
+
+/* Phones: just Play on the row; Add moves into the row's details so the title has room. */
+@media (max-width: 480px) {
+    .recent-add {
+        display: none;
+    }
+}
+
+.glass-row-details {
+    align-items: center;
+    flex-wrap: wrap;
+}

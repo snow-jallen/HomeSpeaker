@@ -18,7 +18,7 @@ else
                 <div class="glass-row-title">@SongViewModel.Name</div>
                 @if (ShowArtist && (!string.IsNullOrEmpty(SongViewModel.Artist) || !string.IsNullOrEmpty(SongViewModel.Album)))
                 {
-                    <div class="glass-row-sub">@(string.Join(" • ", new[] { SongViewModel.Artist, SongViewModel.Album }.Where(x => !string.IsNullOrEmpty(x))))</div>
+                    <div class="glass-row-sub">@RecentPlays.Subtitle(SongViewModel.Artist, SongViewModel.Album)</div>
                 }
                 @if (ShowFolder && !string.IsNullOrWhiteSpace(SongViewModel.Folder))
                 {

@@ -1,6 +1,8 @@
 @page "/recently-played"
 @using HomeSpeaker.Server2.Models
+@using System.Globalization
 @inject HttpClient Http
+@inject TimeProvider Time
 @inject ILogger<RecentlyPlayed> Logger
 
 <PageTitle>Home Speaker | Recently Played</PageTitle>
@@ -9,41 +11,86 @@
     <div class="glass-page-header">
         <h1 class="glass-title">Recently Played</h1>
         <div class="glass-page-actions">
-            <button @onclick="RefreshRecentlyPlayed" class="glass-btn glass-btn--ghost" title="Refresh">
+            <button type="button" @onclick="RefreshRecentlyPlayed" class="glass-btn glass-btn--ghost" title="Reload the list">
                 <i class="fas fa-sync-alt" aria-hidden="true"></i>
                 <span>Refresh</span>
             </button>
         </div>
     </div>
 
-    @if (recentSongs == null)
+    @if (loadFailed)
+    {
+        <ErrorState Title="Couldn't load what's been played" OnRetry="RefreshRecentlyPlayed" />
+    }
+    else if (rows == null)
     {
         <div class="glass-empty" role="status">
             <div class="glass-spinner" aria-hidden="true"></div>
             Loading recently played songs...
         </div>
     }
-    else if (!recentSongs.Any())
+    else if (rows.Count == 0)
     {
         <div class="glass-empty">
             <i class="fas fa-clock-rotate-left" aria-hidden="true"></i>
-            <div><strong>No recently played songs</strong></div>
-            <div>Songs you play will appear here!</div>
+            <div><strong>Nothing played yet</strong></div>
+            <div>Songs played on the speaker show up here.</div>
         </div>
     }
     else
     {
+        var now = Time.GetUtcNow().UtcDateTime;
         <div class="glass-list">
-            @foreach (var song in recentSongs)
+            @foreach (var (row, index) in rows.Select((r, i) => (r, i)))
             {
-                <Song SongViewModel="song" ShowArtist="true" />
+                var expanded = expandedIndex == index;
+                var subtitle = RecentPlays.Subtitle(row.Song.Artist, row.Song.Album);
+                var ago = RecentPlays.Ago(row.LastPlayedUtc, now);
+                <div class="glass-song">
+                    <div class="glass-row @(expanded ? "is-active" : "")">
+                        <button type="button" class="glass-row-toggle" @onclick="() => expandedIndex = expanded ? null : index" aria-expanded="@(expanded ? "true" : "false")">
+                            <span class="glass-row-text">
+                                <span class="glass-row-title">
+                                    @row.Song.Name
+                                    @if (row.Times > 1)
+                                    {
+                                        <span class="recent-times" title="Played @row.Times times in a row">×@row.Times</span>
+                                    }
+                                </span>
+                                <span class="glass-row-sub">@string.Join(" · ", new[] { subtitle, ago }.Where(x => !string.IsNullOrEmpty(x)))</span>
+                            </span>
+                        </button>
+                        <div class="glass-row-actions">
+                            <PlayButtonWithDropdown Song="row.Song" />
+                            <span class="recent-add">
+                                <PlusButtonWithMenu Song="row.Song" />
+                            </span>
+                        </div>
+                    </div>
+                    @if (expanded)
+                    {
+                        <div class="glass-row-details">
+                            <PlusButtonWithMenu Song="row.Song" />
+                            @if (row.LastPlayedUtc is { } played)
+                            {
+                                <span class="glass-hint">Last played @played.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)</span>
+                            }
+                            @if (!string.IsNullOrEmpty(row.Song.Folder))
+                            {
+                                <span class="glass-hint"><i class="fas fa-folder" aria-hidden="true"></i> @row.Song.Folder</span>
+                            }
+                        </div>
+                    }
+                </div>
             }
         </div>
     }
 </div>
 
 @code {
-    private List<SongViewModel>? recentSongs;
+    private IReadOnlyList<RecentPlayRow>? rows;
+    private bool loadFailed;
+    private int? expandedIndex;
 
     protected override async Task OnInitializedAsync()
     {
@@ -54,29 +101,34 @@
     {
         try
         {
-            var response = await Http.GetFromJsonAsync<List<RecentSongDto>>("/api/music/recently-played?limit=20");
-            recentSongs = response?.Select(s => new SongViewModel
+            var response = await Http.GetFromJsonAsync<List<RecentSongDto>>("/api/music/recently-played?limit=40") ?? [];
+            rows = RecentPlays.Collapse(response.Select(s => (new SongViewModel
             {
                 SongId = s.SongId,
                 Name = s.Name,
                 Path = s.Path,
                 Album = s.Album ?? "",
-                Artist = s.Artist ?? ""
-            }).ToList() ?? new List<SongViewModel>();
+                Artist = s.Artist ?? "",
+            }, s.PlayedAt)));
+            loadFailed = false;
+            expandedIndex = null;
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error loading recently played songs");
-            recentSongs = new List<SongViewModel>();
+            loadFailed = true;
         }
     }
 
-    private class RecentSongDto
+    private sealed class RecentSongDto
     {
         public int SongId { get; set; }
         public string Name { get; set; } = "";
         public string Path { get; set; } = "";
         public string? Album { get; set; }
         public string? Artist { get; set; }
+
+        /// <summary>When it was played (UTC). Older servers don't send it, so it may be missing.</summary>
+        public DateTime? PlayedAt { get; set; }
     }
 }

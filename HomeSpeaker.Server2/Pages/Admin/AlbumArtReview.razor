@@ -136,7 +136,7 @@
                             <div class="glass-hint album-art-path" title="@state.Group.Songs[0].Path">@state.Group.Songs[0].Path</div>
                         }
 
-                        <form class="glass-input-group" @onsubmit="() => SearchTextAsync(state)">
+                        <form class="glass-input-group album-art-words" @onsubmit="() => SearchTextAsync(state)">
                             <input class="glass-input" placeholder="Search your own words (artist, album…)" aria-label="Search words for @state.Group.DisplayName"
                                    @bind="state.SearchText" @bind:event="oninput" />
                             <button type="submit" class="glass-btn glass-btn--ghost"
