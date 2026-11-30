@@ -1,0 +1,143 @@
+@inject IJSRuntime JS
+@inject ILogger<ConfirmDialog> Logger
+@implements IAsyncDisposable
+@* One glass confirm/prompt dialog. Place it once in a component, keep a @ref, and await ConfirmAsync/PromptAsync.
+   It is a native <dialog> (top layer, Escape closes it); any close that isn't the confirm button counts as Cancel,
+   including idleController closing it when the screen goes ambient. *@
+
+<dialog @ref="dialog" class="glass-dialog hs-confirm" aria-labelledby="@titleId" aria-describedby="@messageId" @onclose="onClosed">
+    @if (request is { } r)
+    {
+        <h2 class="glass-dialog-title" id="@titleId">@r.Title</h2>
+        <div class="glass-dialog-body">
+            @if (!string.IsNullOrEmpty(r.Message))
+            {
+                <p class="hs-confirm-message" id="@messageId">@r.Message</p>
+            }
+            @if (r.IsPrompt)
+            {
+                <label class="glass-field">
+                    <span>@r.InputLabel</span>
+                    <input type="text" class="glass-input" data-autofocus
+                           @bind="inputValue" @bind:event="oninput" @onkeydown="onInputKeyDown" />
+                </label>
+            }
+        </div>
+        <div class="glass-dialog-actions">
+            <button type="button" class="glass-btn glass-btn--ghost" @onclick="() => finishAsync(false)" data-autofocus="@(r.IsPrompt ? null : "true")">
+                @r.CancelLabel
+            </button>
+            <button type="button" class="glass-btn @(r.Danger ? "glass-btn--danger" : "")" @onclick="() => finishAsync(true)"
+                    disabled="@(r.IsPrompt && string.IsNullOrWhiteSpace(inputValue))">
+                @r.ConfirmLabel
+            </button>
+        </div>
+    }
+</dialog>
+
+@code {
+    private readonly string titleId = $"cd{Guid.NewGuid():N}";
+    private readonly string messageId = $"cm{Guid.NewGuid():N}";
+    private ElementReference dialog;
+    private IJSObjectReference? module;
+    private DialogRequest? request;
+    private TaskCompletionSource<string?>? pending;
+    private string inputValue = string.Empty;
+    private bool needsOpen;
+
+    /// <summary>Asks a yes/no question. Returns true only when the confirm button was pressed.</summary>
+    public async Task<bool> ConfirmAsync(string title, string? message, string confirmLabel, bool danger = true, string cancelLabel = "Cancel") =>
+        await showAsync(new DialogRequest(title, message, confirmLabel, cancelLabel, danger, false, string.Empty), string.Empty) is not null;
+
+    /// <summary>Asks for a short piece of text. Returns the trimmed text, or null when cancelled.</summary>
+    public async Task<string?> PromptAsync(string title, string inputLabel, string initialValue, string confirmLabel, string? message = null)
+    {
+        var value = await showAsync(new DialogRequest(title, message, confirmLabel, "Cancel", false, true, inputLabel), initialValue);
+        return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    }
+
+    private Task<string?> showAsync(DialogRequest next, string initialValue)
+    {
+        // A second question replaces an unanswered first one, which counts as cancelled.
+        pending?.TrySetResult(null);
+        pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        request = next;
+        inputValue = initialValue;
+        needsOpen = true;
+        StateHasChanged();
+        return pending.Task;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!needsOpen)
+        {
+            return;
+        }
+
+        needsOpen = false;
+        try
+        {
+            module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/confirmDialog.js");
+            await module.InvokeVoidAsync("open", dialog);
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not open the confirm dialog");
+            complete(null);
+        }
+    }
+
+    private async Task onInputKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(inputValue))
+        {
+            await finishAsync(true);
+        }
+    }
+
+    private async Task finishAsync(bool confirmed)
+    {
+        complete(confirmed ? inputValue : null);
+        try
+        {
+            if (module is not null)
+            {
+                await module.InvokeVoidAsync("close", dialog);
+            }
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException)
+        {
+            // The circuit is gone; so is the dialog.
+        }
+    }
+
+    // Escape, idleController, or our own close(): anything still unanswered is a cancel.
+    private void onClosed() => complete(null);
+
+    private void complete(string? result)
+    {
+        var current = pending;
+        pending = null;
+        request = null;
+        current?.TrySetResult(result);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        complete(null);
+        if (module is not null)
+        {
+            try
+            {
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // Circuit already gone.
+            }
+        }
+    }
+
+    private sealed record DialogRequest(string Title, string? Message, string ConfirmLabel, string CancelLabel, bool Danger, bool IsPrompt, string InputLabel);
+}

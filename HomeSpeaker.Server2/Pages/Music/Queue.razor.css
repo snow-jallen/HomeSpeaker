@@ -1,0 +1,26 @@
+.hs-queue-undo {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 10px 10px 10px 18px;
+    border-radius: var(--glass-radius-card, 24px);
+    font-size: 15px;
+    font-weight: 600;
+}
+
+
+.queue-hint-phone {
+    display: none;
+}
+
+@media (max-width: 480px) {
+    .queue-hint-wide {
+        display: none;
+    }
+
+    .queue-hint-phone {
+        display: inline;
+    }
+}

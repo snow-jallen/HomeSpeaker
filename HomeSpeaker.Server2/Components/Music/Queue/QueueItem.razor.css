@@ -1,0 +1,26 @@
+/* Reorder buttons are secondary: smaller than the row's main actions so the title keeps its room. */
+.queue-item-actions {
+    gap: 4px;
+}
+
+.queue-move {
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    font-size: 13px;
+}
+
+/* Phones: tap a row to show its move buttons; drag (mouse only) has no handle. */
+@media (max-width: 480px) {
+    .queue-move {
+        display: none;
+    }
+
+    .is-reordering .queue-move {
+        display: grid;
+    }
+
+    .drag-handle {
+        display: none;
+    }
+}

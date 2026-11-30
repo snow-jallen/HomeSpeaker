@@ -1,87 +1,57 @@
-/* ===== Temperature Monitor ===== */
-
-/* Two-panel layout: sensors (3fr) | forecast (2fr) */
-.temp-two-panel {
-    display: grid;
-    grid-template-columns: 3fr 2fr;
-    gap: 0;
-    min-height: 80px;
+/* Climate page cards: same glass language as the Home climate card (hs-info-card, hs-card-label, hs-climate-advice). */
+.climate-updated {
+    align-self: center;
 }
 
-/* Left panel: 2x2 sensor grid */
-.temp-sensors {
+.climate-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    grid-template-rows: repeat(2, 1fr);
-    gap: 4px;
-    padding: 4px 8px 4px 4px;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 12px;
 }
 
-/* Right panel: stacked forecast, subtle left divider */
-.temp-forecast {
-    display: grid;
-    grid-auto-rows: 1fr;
-    gap: 4px;
-    padding: 4px 4px 4px 8px;
-    border-left: 1px solid var(--bs-border-color, rgba(0, 0, 0, 0.12));
-}
-
-.temp-cell {
-    display: flex;
+.climate-card {
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    padding: 2px 4px;
+    gap: 6px;
+    padding: 14px 18px;
 }
 
-/* Icon + value side by side */
-.temp-inline {
-    display: flex;
-    align-items: center;
-    gap: 5px;
+.climate-card--outside {
+    grid-column: span 2;
 }
 
-.temp-inline .fas {
-    font-size: 1rem;
-    opacity: 0.85;
-    flex-shrink: 0;
-}
-
-.temp-value {
-    font-size: 2rem;
-    font-weight: 700;
+.climate-temp {
+    font-size: 44px;
+    font-weight: 800;
+    letter-spacing: -1.5px;
     line-height: 1;
-    text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.3);
 }
 
-.temp-label {
-    font-size: 0.68rem;
-    color: var(--bs-secondary-color, #6c757d);
-    margin-top: 2px;
+.climate-card--outside .climate-temp {
+    font-size: 56px;
 }
 
-/* How old a Bluetooth reading is ("7 min old", "No reading for 34 min"). */
-.temp-age {
-    font-size: 0.6rem;
-    font-style: italic;
-    color: var(--bs-secondary-color, #6c757d);
+.climate-card.is-silent .climate-temp {
+    opacity: 0.6;
 }
 
-.temp-conditions {
-    font-size: 0.6rem;
-    color: var(--bs-secondary-color, #6c757d);
-    font-style: italic;
-    margin-top: 1px;
+/* White at 85% on the dark glass: well above 4.5:1 (the old #6c757d label was 3.56:1). */
+.climate-note {
+    font-size: 14px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.85);
 }
 
-.forecast-cell {
-    background: rgba(255, 255, 255, 0.02);
-    border-radius: 6px;
+.climate-advice {
+    align-self: flex-start;
+    white-space: normal;
 }
 
-/* Compact on very small heights */
-@media (max-height: 520px) {
-    .temp-value { font-size: 1.5rem; }
-    .temp-label { font-size: 0.58rem; }
+@media (max-width: 480px) {
+    .climate-grid {
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .climate-temp {
+        font-size: 36px;
+    }
 }

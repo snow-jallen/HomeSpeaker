@@ -1,28 +1,31 @@
-@inject HomeSpeakerService svc
-
-@if(Songs == null)
+@if (Songs == null)
 {
-    <div class="glass-empty">No songs in the folder...?</div>
+    <div class="glass-empty">No songs here.</div>
 }
 else
 {
     <div class="glass-list">
-        @foreach(var song in Songs)
+        @foreach (var song in Songs)
         {
-            <Song SongViewModel=@song OnDeleted="songDeleted"/>
+            if (!deleted.Contains(song.SongId))
+            {
+                <Song @key="song.SongId" SongViewModel=@song ShowArtist="ShowArtist" OnDeleted="songDeleted" />
+            }
         }
     </div>
 }
 
 @code {
     [Parameter]
-    public string? Name{ get; set; }
+    public string? Name { get; set; }
 
     [Parameter]
     public IEnumerable<SongViewModel>? Songs { get; set; }
 
-    private void songDeleted(int songId)
-    {
-        Songs = Songs?.Where(s => s.SongId != songId);
-    }
+    [Parameter]
+    public bool ShowArtist { get; set; }
+
+    private readonly HashSet<int> deleted = [];
+
+    private void songDeleted(int songId) => deleted.Add(songId);
 }

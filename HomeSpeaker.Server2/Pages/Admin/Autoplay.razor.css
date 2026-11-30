@@ -1,0 +1,18 @@
+.autoplay-missing-badge {
+    height: 22px;
+    margin-right: 6px;
+    padding: 0 8px;
+    background: rgba(255, 120, 120, 0.3);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.autoplay-missing .glass-row-title {
+    opacity: 0.75;
+    text-decoration: line-through;
+}
+
+.autoplay-missing .glass-row-sub {
+    white-space: normal;
+}

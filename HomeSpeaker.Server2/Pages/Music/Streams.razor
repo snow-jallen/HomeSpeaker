@@ -1,10 +1,14 @@
 @page "/streams"
 @using HomeSpeaker.Server2.Models
 @using HomeSpeaker.Shared
+@using HomeSpeaker.Server2.Services.Ui
+@using Microsoft.AspNetCore.Components.Authorization
 @inject HomeSpeakerService svc
 @inject ImagePickerService imagePicker
 @inject IJSRuntime JsRuntime
 @inject NavigationManager Nav
+@inject ToastState Toasts
+@inject ILogger<Streams> Logger
 
 <PageTitle>Radio Streams</PageTitle>
 
@@ -30,7 +34,11 @@
         </div>
     </div>
 
-    @if (streams == null)
+    @if (loadFailed)
+    {
+        <ErrorState Title="Couldn't load radio streams" OnRetry="RefreshStreams" />
+    }
+    else if (streams == null)
     {
         <div class="glass-empty" role="status">
             <div class="glass-spinner" aria-hidden="true"></div>
@@ -42,7 +50,7 @@
         <div class="glass-empty">
             <i class="fas fa-tower-broadcast" aria-hidden="true"></i>
             <div class="glass-row-title">No radio streams found</div>
-            <p class="mb-0">Click "Edit" then "Add Stream" to create your first stream!</p>
+            <p class="mb-0">Tap “Edit”, then “Add Stream”, to add your first station.</p>
         </div>
     }
     else
@@ -54,7 +62,10 @@
                     <StationArt Name="@stream.Name" ImageUrl="@stream.FaviconUrl" Class="glass-row-art" />
                     <div class="glass-row-text">
                         <div class="glass-row-title">@stream.Name</div>
-                        <div class="glass-row-sub">Played @stream.PlayCount times</div>
+                        @if (stream.PlayCount > 0)
+                        {
+                            <div class="glass-row-sub">Played @(stream.PlayCount == 1 ? "once" : $"{stream.PlayCount:n0} times")</div>
+                        }
                     </div>
                     <div class="glass-row-actions">
                         @if (isEditMode)
@@ -65,12 +76,16 @@
                                     aria-label="Edit @stream.Name">
                                 <i class="fas fa-pencil" aria-hidden="true"></i>
                             </button>
-                            <button type="button" @onclick="() => ConfirmDelete(stream)"
-                                    class="hs-icon-btn hs-icon-btn--filled"
-                                    title="Delete @stream.Name"
-                                    aria-label="Delete @stream.Name">
-                                <i class="fas fa-trash" aria-hidden="true"></i>
-                            </button>
+                            <AuthorizeView Policy="Admin">
+                                <Authorized>
+                                    <button type="button" @onclick="() => ConfirmDelete(stream)"
+                                            class="hs-icon-btn hs-icon-btn--filled"
+                                            title="Delete @stream.Name"
+                                            aria-label="Delete @stream.Name">
+                                        <i class="fas fa-trash" aria-hidden="true"></i>
+                                    </button>
+                                </Authorized>
+                            </AuthorizeView>
                         }
                         else
                         {
@@ -102,11 +117,11 @@
         <div class="glass-dialog-body">
             <label class="glass-field">
                 <span>Stream Name *</span>
-                <input @bind="streamName" class="glass-input" placeholder="e.g., KBAQ Classical" />
+                <input @bind="streamName" @bind:event="oninput" class="glass-input" placeholder="e.g., KBAQ Classical" />
             </label>
             <label class="glass-field">
                 <span>Stream URL *</span>
-                <input @bind="streamUrl" class="glass-input" placeholder="https://..." />
+                <input @bind="streamUrl" @bind:event="oninput" type="url" class="glass-input" placeholder="https://..." />
             </label>
 
             @* Image picker section *@
@@ -142,7 +157,7 @@
                 @if (activePickerTab == "search")
                 {
                     <div class="glass-search-row">
-                        <input @bind="imageSearchQuery"
+                        <input @bind="imageSearchQuery" @bind:event="oninput"
                                @onkeydown="OnSearchKeyDown"
                                class="glass-input"
                                aria-label="Search for station logo"
@@ -157,7 +172,7 @@
                             }
                             else
                             {
-                                <span>Search</span>
+                                <span>Find logo</span>
                             }
                         </button>
                     </div>
@@ -220,12 +235,14 @@
             <button type="button" class="glass-btn glass-btn--ghost" @onclick="CloseStreamModal">Cancel</button>
             <button type="button" class="glass-btn"
                     @onclick="SaveStream"
-                    disabled="@(string.IsNullOrWhiteSpace(streamName) || string.IsNullOrWhiteSpace(streamUrl))">
+                    disabled="@(saving || string.IsNullOrWhiteSpace(streamName) || string.IsNullOrWhiteSpace(streamUrl))">
                 @(editingStream == null ? "Add" : "Update")
             </button>
         </div>
     </dialog>
 }
+
+<ConfirmDialog @ref="confirmDialog" />
 
 @code {
     private List<RadioStreamViewModel>? streams;
@@ -251,6 +268,9 @@
     private string urlTabInput = string.Empty;
     private string? uploadError = null;
     private string? saveError = null;
+    private bool loadFailed;
+    private bool saving;
+    private ConfirmDialog? confirmDialog;
 
     protected override async Task OnInitializedAsync()
     {
@@ -281,25 +301,21 @@
         try
         {
             streams = (await svc.GetRadioStreamsAsync()).ToList();
-            StateHasChanged();
+            loadFailed = false;
         }
         catch (Exception ex)
         {
-            await JsRuntime.InvokeVoidAsync("console.error", $"Error loading streams: {ex.Message}");
-            streams = new List<RadioStreamViewModel>();
+            Logger.LogError(ex, "Loading radio streams failed");
+            loadFailed = true;
         }
     }
 
     async Task PlayStream(int streamId)
     {
-        try
+        var name = streams?.FirstOrDefault(s => s.Id == streamId)?.Name ?? "the station";
+        if (await Toasts.RunAsync(() => svc.PlayRadioStreamAsync(streamId), failure: $"Couldn't play {name}"))
         {
-            await svc.PlayRadioStreamAsync(streamId);
             Nav.NavigateTo("/");
-        }
-        catch (Exception ex)
-        {
-            await JsRuntime.InvokeVoidAsync("alert", $"Error playing stream: {ex.Message}");
         }
     }
 
@@ -367,6 +383,11 @@
             if (!searchResults.Any())
                 searchError = "No results found. Try different terms or paste a URL in the URL tab.";
         }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Logo search failed for {Query}", imageSearchQuery);
+            searchError = "The logo search didn't work. Try again, or paste a URL in the URL tab.";
+        }
         finally
         {
             isSearching = false;
@@ -431,6 +452,8 @@
             return;
 
         saveError = null;
+        saving = true;
+        var wasNew = editingStream == null;
 
         try
         {
@@ -466,31 +489,37 @@
                 await svc.UpdateRadioStreamAsync(editingStream.Id, streamName.Trim(), streamUrl.Trim(), faviconUrl, faviconFileName);
             }
 
+            var saved = streamName.Trim();
             CloseStreamModal();
+            Toasts.Show(wasNew ? $"Added {saved}" : $"Saved {saved}");
             await RefreshStreams();
         }
         catch (Exception ex)
         {
-            await JsRuntime.InvokeVoidAsync("alert", $"Error saving stream: {ex.Message}");
+            // The dialog is in the top layer, above the toasts, so report it inside the dialog.
+            Logger.LogWarning(ex, "Saving stream {Name} failed", streamName);
+            saveError = "Couldn't save the stream. Check the URL and try again.";
+        }
+        finally
+        {
+            saving = false;
         }
     }
 
     async Task ConfirmDelete(RadioStreamViewModel stream)
     {
-        var confirmed = await JsRuntime.InvokeAsync<bool>("confirm",
-            $"Are you sure you want to delete '{stream.Name}'? This cannot be undone.");
-
-        if (confirmed)
+        if (confirmDialog is null)
         {
-            try
-            {
-                await svc.DeleteRadioStreamAsync(stream.Id);
-                await RefreshStreams();
-            }
-            catch (Exception ex)
-            {
-                await JsRuntime.InvokeVoidAsync("alert", $"Error deleting stream: {ex.Message}");
-            }
+            return;
+        }
+
+        var confirmed = await confirmDialog.ConfirmAsync(
+            "Delete station?",
+            $"Delete “{stream.Name}” from the radio list? This can't be undone.",
+            "Delete station");
+        if (confirmed && await Toasts.RunAsync(() => svc.DeleteRadioStreamAsync(stream.Id), $"Deleted {stream.Name}", $"Couldn't delete {stream.Name}"))
+        {
+            await RefreshStreams();
         }
     }
 }

@@ -1,187 +1,145 @@
 @using HomeSpeaker.Shared.Temperature
 @using HomeSpeaker.Shared.Forecast
 @using HomeSpeaker.Server2.Services
-@inject ITemperatureService TemperatureService
-@inject TimeProvider Time
-@inject ForecastService ForecastService
-@inject IConfiguration Configuration
 @using HomeSpeaker.Server2.Services.Dashboard
+@using HomeSpeaker.Server2.Services.Ui
+@using Microsoft.AspNetCore.Components.Authorization
+@using System.Globalization
+@inject ITemperatureService TemperatureService
+@inject ForecastService ForecastService
+@inject TimeProvider Time
+@inject IConfiguration Configuration
+@inject ToastState Toasts
 @inject ILogger<TemperatureMonitor> Logger
 @implements IDisposable
-@attribute [StreamRendering]
+@* The Climate page: outside and every room as glass cards (styled like the Home climate card), then the forecast. *@
 
-<div class="temperature-card mb-2">
-    <div class="card border-0 shadow-sm">
-        <div class="card-header bg-primary text-white py-2">
-            <div class="d-flex justify-content-between align-items-center">
-                <h6 class="mb-0">
-                    <i class="fas fa-thermometer-half me-1"></i>
-                    Temperature Monitor
-                </h6>
-                <div class="text-center">
-                @if (!windowAdviceEnabled)
-                {
-                }
-                else if (temperatureStatus != null && temperatureStatus.OutsideTemperature.HasValue && temperatureStatus.IndoorTemperature.HasValue)
-                {
-                    @if (temperatureStatus.ShouldWindowsBeClosed)
-                    {
-                        <span class="badge bg-warning p-1">
-                            <i class="fas fa-window-close me-1"></i>
-                            Keep Closed
-                        </span>
-                    }
-                    else
-                    {
-                        <span class="badge bg-success p-1">
-                            <i class="fas fa-window-restore me-1"></i>
-                            Open Windows
-                        </span>
-                    }
-                }
-                else
-                {
-                    <span class="badge bg-secondary p-1">
-                        <i class="fas fa-question me-1"></i>
-                        No Data
-                    </span>
-                }
-                </div>
-                <button class="btn btn-outline-light btn-sm" @onclick="ForceRefreshTemperatureData" disabled="@isLoading">
-                    <i class="fas fa-sync-alt me-1"></i>
-                    @if (isLoading) { <span>Loading...</span> } 
-                </button>
-            </div>
-        </div>
-        <div class="card-body py-2">
-            @if (temperatureStatus != null)
+<div class="glass-page climate-page">
+    <div class="glass-page-header">
+        <h1 class="glass-title">Climate</h1>
+        <div class="glass-page-actions">
+            @if (lastUpdated is { } updated)
             {
-                var showTodayHigh = DateTime.UtcNow.ToLocalTime().Hour < 15;
-                var highData = showTodayHigh ? forecastStatus?.TodayHigh : forecastStatus?.TomorrowHigh;
-                var highLabel = showTodayHigh ? "Today's High" : "Tomorrow's High";
-                <div class="temp-two-panel">
-                    <!-- Left: 2×2 sensor grid -->
-                    <div class="temp-sensors">
-                        @{
-                            var now = Time.GetUtcNow().UtcDateTime;
-                            var outside = ClimateRoom.Outside(temperatureStatus, now);
-                        }
-                        <div class="temp-cell">
-                            <div class="temp-inline">
-                                <i class="fas fa-cloud-sun" style="color: @GetTemperatureColor(outside?.Temperature)"></i>
-                                <span class="temp-value" style="color: @GetTemperatureColor(outside?.Temperature)">@FormatTemperature(outside?.Temperature)</span>
-                            </div>
-                            <div class="temp-label">@(temperatureStatus.OutsideRoomName ?? "Outside")</div>
-                            @if (outside?.Note is { } outsideNote)
-                            {
-                                <div class="temp-age">@outsideNote</div>
-                            }
-                        </div>
-                        @foreach (var room in ClimateRoom.From(temperatureStatus, now))
-                        {
-                            <div class="temp-cell">
-                                <div class="temp-inline">
-                                    <i class="fas fa-home" style="color: @GetTemperatureColor(room.Temperature)"></i>
-                                    <span class="temp-value" style="color: @GetTemperatureColor(room.Temperature)">@FormatTemperature(room.Temperature)</span>
-                                </div>
-                                <div class="temp-label">@room.Label</div>
-                                @if (room.Note is { } note)
-                                {
-                                    <div class="temp-age">@note</div>
-                                }
-                            </div>
-                        }
-                    </div>
-
-                    <!-- Right: stacked forecast -->
-                    <div class="temp-forecast">
-                        @if (showTodayHigh && highData != null)
-                        {
-                            <div class="temp-cell forecast-cell">
-                                <div class="temp-inline">
-                                    <i class="fas fa-sun" style="color: @GetTemperatureColor(highData.Temperature)"></i>
-                                    <span class="temp-value" style="color: @GetTemperatureColor(highData.Temperature)">@FormatForecastTemperature(highData.Temperature)</span>
-                                </div>
-                                <div class="temp-label">@highLabel</div>
-                                @if (!string.IsNullOrEmpty(highData.Conditions))
-                                {
-                                    <div class="temp-conditions">@highData.Conditions</div>
-                                }
-                            </div>
-                        }
-                        @if (forecastStatus?.TonightLow != null)
-                        {
-                            <div class="temp-cell forecast-cell">
-                                <div class="temp-inline">
-                                    <i class="fas fa-moon" style="color: @GetTemperatureColor(forecastStatus.TonightLow.Temperature)"></i>
-                                    <span class="temp-value" style="color: @GetTemperatureColor(forecastStatus.TonightLow.Temperature)">@FormatForecastTemperature(forecastStatus.TonightLow.Temperature)</span>
-                                </div>
-                                <div class="temp-label">Tonight's Low</div>
-                                @if (!string.IsNullOrEmpty(forecastStatus.TonightLow.Conditions))
-                                {
-                                    <div class="temp-conditions">@forecastStatus.TonightLow.Conditions</div>
-                                }
-                            </div>
-                        }
-                        @if (!showTodayHigh && highData != null)
-                        {
-                            <div class="temp-cell forecast-cell">
-                                <div class="temp-inline">
-                                    <i class="fas fa-sun" style="color: @GetTemperatureColor(highData.Temperature)"></i>
-                                    <span class="temp-value" style="color: @GetTemperatureColor(highData.Temperature)">@FormatForecastTemperature(highData.Temperature)</span>
-                                </div>
-                                <div class="temp-label">@highLabel</div>
-                                @if (!string.IsNullOrEmpty(highData.Conditions))
-                                {
-                                    <div class="temp-conditions">@highData.Conditions</div>
-                                }
-                            </div>
-                        }
-                    </div>
-                </div>
-                <div class="text-center mt-1">
-                    <small class="text-muted">
-                        Updated: @lastUpdated.ToString("HH:mm:ss")
-                        @if (temperatureStatus.LastCachedAt != default(DateTime))
-                        {
-                            <span class="ms-1">• Cached: @FormatTimeSince(DateTime.UtcNow.ToLocalTime() - temperatureStatus.LastCachedAt)</span>
-                        }
-                    </small>
-                </div>
+                <span class="glass-hint climate-updated">Updated @updated.ToString("t", CultureInfo.CurrentCulture)</span>
             }
-            else if (isLoading)
+            <button type="button" class="hs-icon-btn hs-icon-btn--filled" @onclick="ForceRefreshAsync" disabled="@isLoading"
+                    aria-label="Refresh temperatures" title="Refresh temperatures">
+                <i class="fas fa-sync-alt @(isLoading ? "fa-spin" : "")" aria-hidden="true"></i>
+            </button>
+        </div>
+    </div>
+
+    @if (temperatureStatus is null && forecastStatus is null)
+    {
+        @if (isLoading)
+        {
+            <div class="glass-empty" role="status">
+                <div class="glass-spinner" aria-hidden="true"></div>
+                Reading the sensors…
+            </div>
+        }
+        else
+        {
+            <ErrorState Title="Couldn't read the temperatures" Detail="The sensors or the weather service didn't answer." OnRetry="RefreshAsync" />
+        }
+    }
+    else
+    {
+        @if (ShowTemperature)
+        {
+            var now = Time.GetUtcNow().UtcDateTime;
+            var outside = ClimateRoom.Outside(temperatureStatus, now);
+            var rooms = ClimateRoom.From(temperatureStatus, now);
+            var advice = windowAdviceEnabled ? WindowAdvice.From(temperatureStatus, unit) : null;
+
+            @if (outside is null && rooms.Count == 0)
             {
-                <div class="text-center py-2">
-                    <div class="spinner-border spinner-border-sm text-primary" role="status">
-                        <span class="visually-hidden">Loading...</span>
-                    </div>
-                    <div class="mt-1 small">Loading...</div>
+                <div class="glass-empty">
+                    <i class="fas fa-temperature-half" aria-hidden="true"></i>
+                    <div class="glass-row-title">No rooms yet</div>
+                    <AuthorizeView Policy="Admin">
+                        <Authorized>
+                            <p class="mb-0">Choose your temperature sensors in <a href="settings">Settings</a>.</p>
+                        </Authorized>
+                        <NotAuthorized>
+                            <p class="mb-0">Ask an admin to choose the temperature sensors in Settings.</p>
+                        </NotAuthorized>
+                    </AuthorizeView>
                 </div>
             }
             else
             {
-                <div class="text-center py-2">
-                    <div class="text-muted small">
-                        <i class="fas fa-exclamation-triangle me-1"></i>
-                        Unable to load data
-                    </div>
-                    <button class="btn btn-outline-primary btn-sm mt-1" @onclick="RefreshTemperatureData">
-                        <i class="fas fa-sync-alt me-1"></i>
-                        Retry
-                    </button>
+                <div class="climate-grid">
+                    @if (outside is not null)
+                    {
+                        <section class="glass hs-info-card climate-card climate-card--outside" aria-label="Outside">
+                            <div class="hs-card-head">
+                                <span class="hs-card-label">@(temperatureStatus?.OutsideRoomName ?? "Outside")</span>
+                                @if (outside.LowBattery)
+                                {
+                                    <LowBatteryIcon Label="Outside sensor battery is low" />
+                                }
+                            </div>
+                            <div class="climate-temp">@TemperatureDisplay.Format(outside.Temperature, unit)</div>
+                            @if (outside.Note is { } outsideNote)
+                            {
+                                <div class="climate-note">@outsideNote</div>
+                            }
+                            @if (advice is not null)
+                            {
+                                <div class="hs-climate-advice climate-advice @(advice.Close ? "is-close" : "is-open")">@advice.Text</div>
+                            }
+                        </section>
+                    }
+                    @foreach (var room in rooms)
+                    {
+                        <section class="glass hs-info-card climate-card @(room.Temperature is null ? "is-silent" : "")" aria-label="@room.Label">
+                            <div class="hs-card-head">
+                                <span class="hs-card-label">@room.Label</span>
+                                @if (room.LowBattery)
+                                {
+                                    <LowBatteryIcon Label="@(room.Label + " sensor battery is low")" />
+                                }
+                            </div>
+                            <div class="climate-temp">@TemperatureDisplay.Format(room.Temperature, unit)</div>
+                            @if (room.Note is { } note)
+                            {
+                                <div class="climate-note">@note</div>
+                            }
+                        </section>
+                    }
                 </div>
             }
-        </div>
-    </div>
+        }
+
+        @if (ShowForecast)
+        {
+            <ForecastMonitor Forecast="forecastStatus" Unit="unit" LocalHour="@Time.GetLocalNow().Hour" />
+        }
+    }
 </div>
 
 @code {
+    private static readonly TimeSpan refreshEvery = TimeSpan.FromMinutes(1);
+
+    /// <summary>Show the rooms (the temperature feature is on).</summary>
+    [Parameter]
+    public bool ShowTemperature { get; set; } = true;
+
+    /// <summary>Show the forecast card (a location is configured).</summary>
+    [Parameter]
+    public bool ShowForecast { get; set; }
+
     private TemperatureStatus? temperatureStatus;
     private ForecastStatus? forecastStatus;
-    private DateTime lastUpdated = DateTime.UtcNow.ToLocalTime();
-    private Timer? refreshTimer;
+    private DateTimeOffset? lastUpdated;
+    private ITimer? refreshTimer;
     private bool isLoading = true;
-    
+
+    private TemperatureUnit unit => TemperatureDisplay.UnitFrom(Configuration);
+
+    private bool windowAdviceEnabled => TemperatureRoomConfig.FromConfiguration(Configuration).WindowAdvice;
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender)
@@ -189,198 +147,61 @@
             return;
         }
 
-        Logger.LogInformation("Initializing TemperatureMonitor component...");
-        
-        await RefreshTemperatureData();
-          // Set up auto-refresh every 1 minute (server has 2-minute cache)
-        refreshTimer = new Timer(async _ => 
+        await RefreshAsync();
+
+        // The server caches for two minutes; asking every minute keeps the page current.
+        refreshTimer = Time.CreateTimer(_ => _ = InvokeAsync(RefreshAsync), null, refreshEvery, refreshEvery);
+    }
+
+    private Task RefreshAsync() => loadAsync(force: false);
+
+    private async Task ForceRefreshAsync()
+    {
+        await loadAsync(force: true);
+        if (temperatureStatus is null && forecastStatus is null)
+        {
+            Toasts.Error("Couldn't refresh the temperatures");
+        }
+    }
+
+    private async Task loadAsync(bool force)
+    {
+        isLoading = true;
+        StateHasChanged();
+
+        // Each source can fail on its own; keep whatever the other one returned.
+        if (ShowTemperature)
         {
             try
             {
-                await InvokeAsync(RefreshTemperatureData);
-            }
-            catch (ObjectDisposedException)
-            {
-                // Component was disposed, ignore
+                temperatureStatus = force ? await TemperatureService.RefreshAsync() : await TemperatureService.GetTemperatureStatusAsync();
             }
             catch (Exception ex)
             {
-                Logger.LogError(ex, "Error in temperature refresh timer");
+                Logger.LogError(ex, "Failed to read temperatures");
             }
-        }, null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
-    }
-    
-    private async Task RefreshTemperatureData()
-    {
-        Logger.LogInformation("Refreshing temperature data...");
+        }
 
-        try
+        if (ShowForecast)
         {
-            isLoading = true;
-            
-            // Fetch both temperature and forecast data in parallel
-            var temperatureTask = TemperatureService.GetTemperatureStatusAsync();
-            var forecastTask = ForecastService.GetForecastStatusAsync();
-            
-            await Task.WhenAll(temperatureTask, forecastTask);
-            
-            temperatureStatus = await temperatureTask;
-            forecastStatus = await forecastTask;
-            lastUpdated = DateTime.UtcNow.ToLocalTime();
-            isLoading = false;
-            StateHasChanged();
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Failed to refresh temperature data");
-            Console.WriteLine($"Failed to refresh temperature data: {ex.Message}"); // Temporary - shows immediately
-            isLoading = false;
-            StateHasChanged();
-        }
-    }
-    
-    private TemperatureUnit unit => TemperatureDisplay.UnitFrom(Configuration);
-
-    private bool windowAdviceEnabled => TemperatureRoomConfig.FromConfiguration(Configuration).WindowAdvice;
-
-    private string FormatTemperature(double? temperature)
-    {
-        return TemperatureDisplay.Format(temperature, unit);
-    }
-
-    private string FormatForecastTemperature(double? temperature)
-    {
-        return TemperatureDisplay.Format(temperature, unit);
-    }
-
-    private string GetTemperatureColor(double? temperature)
-    {
-        if (!temperature.HasValue)
-            return "#6c757d"; // Gray for no data
-        
-        var temp = temperature.Value;
-        
-        // Temperature ranges and color mapping
-        // Cold: ≤ 40°F - Blue
-        // Cool: 41-60°F - Light Blue to Green 
-        // Comfortable: 61-75°F - Green
-        // Warm: 76-85°F - Yellow to Orange
-        // Hot: ≥ 86°F - Red to Dark Red
-        
-        if (temp <= 40)
-        {
-            // Very cold - Blue
-            return "#0066cc";
-        }
-        else if (temp <= 50)
-        {
-            // Cold - Light Blue
-            return "#3399ff";
-        }
-        else if (temp <= 60)
-        {
-            // Cool - Blue to Green
-            return "#00cccc";
-        }
-        else if (temp <= 70)
-        {
-            // Comfortable - Green
-            return "#00cc66";
-        }
-        else if (temp <= 75)
-        {
-            // Comfortable - Light Green
-            return "#66cc00";
-        }
-        else if (temp <= 80)
-        {
-            // Warm - Yellow-Green
-            return "#cccc00";
-        }
-        else if (temp <= 85)
-        {
-            // Warm - Orange
-            return "#ff9900";
-        }
-        else if (temp <= 95)
-        {
-            // Hot - Red-Orange
-            return "#ff6600";
-        }
-        else
-        {
-            // Very hot - Dark Red
-            return "#cc0000";
-        }
-    }
-
-    private async Task ClearTemperatureCache()
-    {
-        Logger.LogInformation("Clearing temperature cache...");
-
-        try
-        {
-            var success = await TemperatureService.ClearCacheAsync();
-            if (success)
+            try
             {
-                Logger.LogInformation("Temperature cache cleared successfully");
+                forecastStatus = force ? await ForecastService.RefreshAsync() : await ForecastService.GetForecastStatusAsync();
             }
-            else
+            catch (Exception ex)
             {
-                Logger.LogWarning("Failed to clear temperature cache");
+                Logger.LogError(ex, "Failed to read the forecast");
             }
         }
-        catch (Exception ex)
+
+        if (temperatureStatus is not null || forecastStatus is not null)
         {
-            Logger.LogError(ex, "Error clearing temperature cache");
+            lastUpdated = Time.GetLocalNow();
         }
+
+        isLoading = false;
+        StateHasChanged();
     }
 
-    private async Task ForceRefreshTemperatureData()
-    {
-        Logger.LogInformation("Force refreshing temperature data...");
-
-        try
-        {
-            isLoading = true;
-            
-            // Force refresh both temperature and forecast data in parallel
-            var temperatureTask = TemperatureService.RefreshAsync();
-            var forecastTask = ForecastService.RefreshAsync();
-            
-            await Task.WhenAll(temperatureTask, forecastTask);
-            
-            temperatureStatus = await temperatureTask;
-            forecastStatus = await forecastTask;
-            lastUpdated = DateTime.UtcNow.ToLocalTime();
-            isLoading = false;
-            StateHasChanged();
-            
-            Logger.LogInformation("Temperature data force refreshed successfully");
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Failed to force refresh temperature data");
-            Console.WriteLine($"Failed to force refresh temperature data: {ex.Message}");
-            isLoading = false;
-            StateHasChanged();
-        }
-    }
-
-    private string FormatTimeSince(TimeSpan timeSince)
-    {
-        if (timeSince.TotalMinutes < 1)
-            return "< 1 min";
-        else if (timeSince.TotalMinutes < 60)
-            return $"{(int)timeSince.TotalMinutes} min";
-        else if (timeSince.TotalHours < 24)
-            return $"{(int)timeSince.TotalHours}h {(int)(timeSince.TotalMinutes % 60)}m";
-        else
-            return $"{(int)timeSince.TotalDays}d";
-    }
-
-    public void Dispose()
-    {
-        refreshTimer?.Dispose();
-    }
+    public void Dispose() => refreshTimer?.Dispose();
 }

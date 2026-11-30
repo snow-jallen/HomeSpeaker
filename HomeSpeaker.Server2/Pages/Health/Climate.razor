@@ -5,16 +5,9 @@
 
 @if (!(FeatureFlags.TemperatureEnabled(config) || FeatureFlags.ForecastEnabled(config)))
 {
-    <FeatureOffNotice />
+    <FeatureOffNotice Feature="Climate" Description="Room temperatures from Govee sensors, and the weather forecast for your location." />
 }
 else
 {
-    @if (FeatureFlags.TemperatureEnabled(config))
-    {
-        <TemperatureMonitor />
-    }
-    @if (FeatureFlags.ForecastEnabled(config))
-    {
-        <ForecastMonitor />
-    }
+    <TemperatureMonitor ShowTemperature="@FeatureFlags.TemperatureEnabled(config)" ShowForecast="@FeatureFlags.ForecastEnabled(config)" />
 }

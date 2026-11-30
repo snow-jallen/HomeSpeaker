@@ -1,28 +1,32 @@
 @using HomeSpeaker.Server2.Services
+@using HomeSpeaker.Server2.Services.Ui
 @using HomeSpeaker.Server2.Models
 @using Microsoft.JSInterop
 @using System.Linq
-@inject IPlaybackModeService playbackModeService
 @inject HomeSpeakerService homeSpeakerService
 @inject ILocalQueueService localQueueService
+@inject ToastState Toasts
 @inject IJSRuntime JsRuntime
 @implements IAsyncDisposable
+@* One tap plays on the speaker. Off the kiosk, a small chevron next to it offers "Play on this device"
+   (the kiosk is the speaker itself, so it never shows the chevron). *@
 
-<div class="position-relative d-inline-block" id="@menuAnchorId">
-    @* The kiosk is the speaker itself, so it always plays on the server and never offers "Stream to Device". *@
-    <button @onclick="PlayOnServer" class="hs-icon-btn hs-icon-btn--filled kiosk-only" title="Play" aria-label="Play">
+<div class="hs-play-split" id="@menuAnchorId">
+    <button type="button" @onclick="PlayOnSpeaker" class="hs-icon-btn hs-icon-btn--filled" title="Play on the speaker" aria-label="@($"Play {itemName}")" disabled="@busy">
         <i class="fas fa-play" aria-hidden="true"></i>
     </button>
-    <button @onclick="ToggleMenu" class="hs-icon-btn hs-icon-btn--filled not-kiosk" title="Play" aria-label="Play" aria-haspopup="menu" aria-expanded="@(showMenu ? "true" : "false")">
-        <i class="fas fa-play" aria-hidden="true"></i>
-    </button>@if (showMenu)
+    <button type="button" @onclick="ToggleMenu" class="hs-play-more not-kiosk" title="More ways to play"
+            aria-label="@($"More ways to play {itemName}")" aria-haspopup="menu" aria-expanded="@(showMenu ? "true" : "false")">
+        <i class="fas fa-chevron-down" aria-hidden="true"></i>
+    </button>
+    @if (showMenu)
     {
-        <div class="glass-menu position-absolute" role="menu" style="@dropdownPositionStyle z-index: 10000;">
-            <button class="glass-menu-item" role="menuitem" @onclick="PlayOnServer">
-                <i class="fas fa-server" aria-hidden="true"></i>Play on Server
+        <div class="glass-menu hs-play-menu" role="menu" style="@dropdownPositionStyle">
+            <button type="button" class="glass-menu-item" role="menuitem" @onclick="PlayOnSpeaker">
+                <i class="fas fa-volume-high" aria-hidden="true"></i>Play on speaker
             </button>
-            <button class="glass-menu-item" role="menuitem" @onclick="PlayLocally">
-                <i class="fas fa-headphones" aria-hidden="true"></i>Stream to Device
+            <button type="button" class="glass-menu-item" role="menuitem" @onclick="PlayOnThisDevice">
+                <i class="fas fa-headphones" aria-hidden="true"></i>Play on this device
             </button>
         </div>
     }
@@ -33,11 +37,20 @@
     [Parameter] public string? PlaylistName { get; set; }
     [Parameter] public string? FolderName { get; set; }
     [Parameter] public IEnumerable<SongViewModel>? Songs { get; set; }
-    [Parameter] public EventCallback OnPlayStarted { get; set; }    private bool showMenu = false;
+
+    /// <summary>What is being played, for the accessible name and the toast ("Play Chanticleer").</summary>
+    [Parameter] public string? Label { get; set; }
+
+    [Parameter] public EventCallback OnPlayStarted { get; set; }
+
+    private bool showMenu;
+    private bool busy;
     private bool dismissAttached;
     private DotNetObjectReference<PlayButtonWithDropdown>? dotNetRef;
     private readonly string menuAnchorId = $"mb{Guid.NewGuid():N}";
     private string dropdownPositionStyle = "top: 100%; right: 0;";
+
+    private string itemName => Label ?? Song?.Name ?? PlaylistName ?? FolderName ?? "these songs";
 
     private async Task ToggleMenu()
     {
@@ -46,7 +59,6 @@
         {
             await UpdateDropdownPosition();
         }
-        StateHasChanged();
     }
 
     private void CloseMenu()
@@ -59,13 +71,13 @@
     {
         try
         {
-            // Use JavaScript to check positioning and return the appropriate style
+            // Open upward/leftward when the menu would run off the bottom/right of the main panel.
             var positionStyle = await JsRuntime.InvokeAsync<string>("eval", $@"
                 (function(element) {{
                     var rect = element.getBoundingClientRect();
                     var viewportWidth = window.innerWidth;
-                    var dropdownWidth = 220; // Approximate width of dropdown
-                    var dropdownHeight = 260; // Approximate height of dropdown
+                    var dropdownWidth = 240;
+                    var dropdownHeight = 120;
                     var main = element.closest('.hs-main');
                     var bottomLimit = main ? main.getBoundingClientRect().bottom : window.innerHeight;
                     var topLimit = main ? main.getBoundingClientRect().top : 0;
@@ -73,20 +85,35 @@
                     var openUp = (rect.bottom + dropdownHeight > bottomLimit) && (rect.top - topLimit > bottomLimit - rect.bottom);
                     return (openUp ? 'bottom: 100%; ' : 'top: 100%; ') + horizontal;
                 }})(document.getElementById('{menuAnchorId}'))");
-            
+
             dropdownPositionStyle = positionStyle;
-        }        catch
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or TaskCanceledException)
         {
-            // Fallback to default positioning if JS call fails
             dropdownPositionStyle = "top: 100%; right: 0;";
         }
     }
 
-    private async Task PlayOnServer()
+    private async Task PlayOnSpeaker()
     {
         showMenu = false;
-        StateHasChanged();
-        
+        busy = true;
+        try
+        {
+            var ok = await Toasts.RunAsync(playOnSpeakerAsync, $"Playing {itemName}", $"Couldn't play {itemName}");
+            if (ok)
+            {
+                await OnPlayStarted.InvokeAsync();
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task playOnSpeakerAsync()
+    {
         if (Song != null)
         {
             await homeSpeakerService.PlaySongAsync(Song.SongId);
@@ -103,93 +130,49 @@
         {
             await homeSpeakerService.PlaySongsAsync(Songs);
         }
-        
-        await OnPlayStarted.InvokeAsync();
-    }    private async Task PlayLocally()
+    }
+
+    private async Task PlayOnThisDevice()
     {
         showMenu = false;
-        StateHasChanged();
-        
-        try
+        var ok = await Toasts.RunAsync(async () =>
         {
             if (Song != null)
             {
                 await localQueueService.PlaySongAsync(Song);
-            }
-            else if (!string.IsNullOrEmpty(PlaylistName))
-            {
-                await PlayPlaylistLocallyAsync();
-            }
-            else if (!string.IsNullOrEmpty(FolderName))
-            {
-                await PlayFolderLocallyAsync();
-            }
-            else if (Songs != null)
-            {
-                await localQueueService.PlaySongsAsync(Songs);
-            }
-        }
-        catch (Exception ex)
-        {
-            await JsRuntime.InvokeVoidAsync("alert", $"Error playing locally: {ex.Message}");
-        }
-        
-        await OnPlayStarted.InvokeAsync();
-    }    private async Task PlayFolderLocallyAsync()
-    {
-        if (string.IsNullOrEmpty(FolderName)) return;
-        
-        try
-        {
-            // Get folder songs from server
-            var folderSongs = await homeSpeakerService.GetSongsInFolder(FolderName);
-            var songViewModels = folderSongs.ToList();
-            
-            if (songViewModels.Any())
-            {
-                await localQueueService.PlaySongsAsync(songViewModels);
-            }
-            else
-            {
-                await JsRuntime.InvokeVoidAsync("alert", $"Folder '{FolderName}' contains no songs.");
-            }
-        }
-        catch (Exception ex)
-        {
-            await JsRuntime.InvokeVoidAsync("alert", $"Error playing folder locally: {ex.Message}");
-        }
-    }private async Task PlayPlaylistLocallyAsync()
-    {
-        if (string.IsNullOrEmpty(PlaylistName)) return;
-        
-        try
-        {
-            // Get playlist data from server
-            var playlists = await homeSpeakerService.GetPlaylistsAsync();
-            var playlist = playlists.FirstOrDefault(p => p.Name == PlaylistName);
-            
-            if (playlist == null)
-            {
-                await JsRuntime.InvokeVoidAsync("alert", $"Playlist '{PlaylistName}' not found.");
                 return;
             }
-            
-            // Convert playlist songs to SongViewModels and play them locally
-            var songViewModels = playlist.Songs.Select(s => s.ToSongViewModel()).ToList();
-            
-            if (songViewModels.Any())
+
+            var songs = await songsForThisDeviceAsync();
+            if (songs.Count == 0)
             {
-                await localQueueService.PlaySongsAsync(songViewModels);
+                throw new InvalidOperationException($"{itemName} has no songs");
             }
-            else
-            {
-                await JsRuntime.InvokeVoidAsync("alert", $"Playlist '{PlaylistName}' is empty.");
-            }
-        }
-        catch (Exception ex)
+
+            await localQueueService.PlaySongsAsync(songs);
+        }, $"Playing {itemName} on this device", $"Couldn't play {itemName} on this device");
+
+        if (ok)
         {
-            await JsRuntime.InvokeVoidAsync("alert", $"Error playing playlist locally: {ex.Message}");
+            await OnPlayStarted.InvokeAsync();
         }
+    }
+
+    private async Task<List<SongViewModel>> songsForThisDeviceAsync()
+    {
+        if (!string.IsNullOrEmpty(PlaylistName))
+        {
+            var playlists = await homeSpeakerService.GetPlaylistsAsync();
+            var playlist = playlists.FirstOrDefault(p => p.Name == PlaylistName);
+            return playlist?.Songs.Select(s => s.ToSongViewModel()).ToList() ?? [];
+        }
+
+        if (!string.IsNullOrEmpty(FolderName))
+        {
+            return (await homeSpeakerService.GetSongsInFolder(FolderName)).ToList();
+        }
+
+        return Songs?.ToList() ?? [];
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -236,7 +219,7 @@
         {
             await detachDismissAsync();
         }
+
         dotNetRef?.Dispose();
     }
 }
-

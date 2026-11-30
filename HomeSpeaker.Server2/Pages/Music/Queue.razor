@@ -1,218 +1,208 @@
 @page "/Queue"
 @using System.Globalization
+@using HomeSpeaker.Server2.Services.Ui
+@using HomeSpeaker.Server2.Components.Music.Playlists
 @inject HomeSpeakerService svc
-@inject IJSRuntime JSRuntime
 @inject ILogger<Queue> logger
 @inject ILocalQueueService localQueueService
 @inject PlayerStateService PlayerState
 @inject DashboardState Dashboard
+@inject ToastState Toasts
+@inject TimeProvider Time
 @implements IDisposable
+
+<PageTitle>Home Speaker | Queue</PageTitle>
 
 <div class="glass-page glass-page--queue">
     <div class="glass-page-header">
-        <h1 class="glass-title">Playback Queues</h1>
+        <h1 class="glass-title">Queue</h1>
         <div class="glass-page-actions">
-            <button @onclick=refresh type="button" title="Refresh queue" aria-label="Refresh queue" class="hs-icon-btn hs-icon-btn--filled">
+            <button @onclick=refreshAsync type="button" title="Refresh queue" aria-label="Refresh queue" class="hs-icon-btn hs-icon-btn--filled">
                 <i class="fas fa-rotate-right" aria-hidden="true"></i>
             </button>
         </div>
     </div>
 
-    <!-- Bootstrap Tabs -->
-    <ul class="nav glass-tabs" id="queueTabs" role="tablist">
-        <li class="nav-item" role="presentation">
-            <button class="nav-link active" id="server-tab" data-bs-toggle="tab" data-bs-target="#server-queue" type="button" role="tab" aria-controls="server-queue" aria-selected="true">
-                Server Queue (@(queue?.Count.ToString("n0") ?? "0"))
-            </button>
-        </li>
-        <li class="nav-item" role="presentation">
-            <button class="nav-link" id="local-tab" data-bs-toggle="tab" data-bs-target="#local-queue" type="button" role="tab" aria-controls="local-queue" aria-selected="false">
-                Local Queue (@(localQueueService.Queue.Count.ToString("n0")))
-            </button>
-        </li>
-    </ul>
+    @* "This device" is browser playback; the kiosk is the speaker itself, so it only gets the speaker queue. *@
+    <div class="glass-tabs not-kiosk" role="tablist" aria-label="Where it plays" @onkeydown="onTabKeyDown">
+        <button type="button" class="nav-link @(deviceTab ? "" : "active")" id="queue-tab-speaker" role="tab"
+                aria-selected="@(deviceTab ? "false" : "true")" aria-controls="queue-panel-speaker" tabindex="@(deviceTab ? -1 : 0)"
+                @onclick="() => deviceTab = false">
+            Speaker (@queue.Count.ToString("n0", CultureInfo.CurrentCulture))
+        </button>
+        <button type="button" class="nav-link @(deviceTab ? "active" : "")" id="queue-tab-device" role="tab"
+                aria-selected="@(deviceTab ? "true" : "false")" aria-controls="queue-panel-device" tabindex="@(deviceTab ? 0 : -1)"
+                @onclick="() => deviceTab = true">
+            This device (@localQueueService.Queue.Count.ToString("n0", CultureInfo.CurrentCulture))
+        </button>
+    </div>
 
-    <div class="tab-content" id="queueTabContent">
-        <!-- Server Queue Tab -->
-        <div class="tab-pane fade show active" id="server-queue" role="tabpanel" aria-labelledby="server-tab">
-            <div class="glass-page">
-                <!-- Now Playing Card -->
-                @if (PlayerState.Status?.CurrentSong is { } current)
-                {
-                    var np = NowPlayingInfo.From(PlayerState.Status);
-                    var artSongId = np is null ? current.SongId : np.SongId;
-                    <section class="glass hs-np-card hs-np-card--wide" aria-label="Now playing">
-                        <div class="hs-np-head">
-                            @if (np?.IsStream == true)
-                            {
-                                <StationArt Name="@np.Station" ImageUrl="@Dashboard.StationImageUrl" Class="hs-art hs-art--lg" />
-                            }
-                            else if (artSongId is { } songId)
-                            {
-                                <div class="hs-art hs-art--lg" style="background-image:url('/api/homespeaker/songs/@songId/art')"></div>
-                            }
-                            else
-                            {
-                                <div class="hs-art hs-art--lg hs-art--radio" aria-hidden="true"></div>
-                            }
-                            <div class="hs-np-text">
-                                <div class="hs-np-title">@(np?.Title ?? current.Name)</div>
-                                @if (np?.Subtitle is { } subtitle)
-                                {
-                                    <div class="hs-np-sub">@subtitle</div>
-                                }
-                                <PlayingPlaylistRemove CurrentSong="current" OnRemoved="refresh" />
-                            </div>
-                            <div class="hs-np-actions">
-                                <PlayControls />
-                            </div>
-                        </div>
-                        @if (np is { IsStream: false })
+    <div class="glass-page" id="queue-panel-speaker" role="tabpanel" aria-labelledby="queue-tab-speaker" hidden="@deviceTab">
+        @if (PlayerState.Status?.CurrentSong is { } current)
+        {
+            var np = NowPlayingInfo.From(PlayerState.Status);
+            var artSongId = np is null ? current.SongId : np.SongId;
+            <section class="glass hs-np-card hs-np-card--wide" aria-label="Now playing">
+                <div class="hs-np-head">
+                    @if (np?.IsStream == true)
+                    {
+                        <StationArt Name="@np.Station" ImageUrl="@Dashboard.StationImageUrl" Class="hs-art hs-art--lg" />
+                    }
+                    else if (artSongId is { } songId)
+                    {
+                        <div class="hs-art hs-art--lg" style="background-image:url('/api/homespeaker/songs/@songId/art')"></div>
+                    }
+                    else
+                    {
+                        <div class="hs-art hs-art--lg hs-art--radio" aria-hidden="true"></div>
+                    }
+                    <div class="hs-np-text">
+                        <div class="hs-np-title">@(np?.Title ?? current.Name)</div>
+                        @if (np?.Subtitle is { } subtitle)
                         {
-                            <div>
-                                <div class="hs-progress hs-progress--lg"><div style="width:@((np.Percent * 100).ToString("F1", CultureInfo.InvariantCulture))%"></div></div>
-                                <div class="hs-np-times"><span>@formatTime(np.Elapsed)</span><span>-@formatTime(np.Remaining)</span></div>
-                            </div>
+                            <div class="hs-np-sub">@subtitle</div>
                         }
-                        <label class="hs-volume">
-                            <span class="visually-hidden">Volume</span>
-                            <i class="fas fa-volume-up" aria-hidden="true"></i>
-                            <input type="range" min="0" max="100"
-                                   value="@volumeLevel"
-                                   @oninput="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { volumeLevel = v; isDraggingVolume = true; } })"
-                                   @onchange="OnVolumeChanged" />
-                            <span class="glass-volume-value">@volumeLevel%</span>
-                        </label>
-                    </section>
-                }
-                else
-                {
-                    <label class="glass glass-volume-card hs-volume">
-                        <span class="visually-hidden">Volume</span>
-                        <i class="fas fa-volume-up" aria-hidden="true"></i>
-                        <input type="range" min="0" max="100"
-                               value="@volumeLevel"
-                               @oninput="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { volumeLevel = v; isDraggingVolume = true; } })"
-                               @onchange="OnVolumeChanged" />
-                        <span class="glass-volume-value">@volumeLevel%</span>
-                    </label>
-                }
-
-                <div class="glass-queue-head">
-                    <div class="glass-queue-head-text">
-                        <h2 class="glass-section-title">Server Queue</h2>
-                        <div class="glass-hint">(@CountText.Songs(queue?.Count() ?? 0) • drag to reorder)</div>
+                        <PlayingPlaylistRemove CurrentSong="current" OnRemoved="refreshAsync" />
                     </div>
-                    <div class="glass-page-actions">
-                        <button @onclick=ShuffleQueue
-                                type="button"
-                                class="glass-btn glass-btn--ghost"
-                                disabled="@(queue?.Count <= 1)"
-                                title="Shuffle queue"
-                                aria-label="Shuffle queue">
-                            <i class="fas fa-random" aria-hidden="true"></i><span class="glass-btn-label">Shuffle</span>
-                        </button>
-                        <button @onclick=ClearQueue
-                                type="button"
-                                class="glass-btn glass-btn--danger"
-                                disabled="@(queue?.Count == 0)"
-                                title="Clear queue"
-                                aria-label="Clear queue">
-                            <i class="fas fa-trash" aria-hidden="true"></i><span class="glass-btn-label">Clear Queue</span>
-                        </button>
-                        <button @onclick=saveQueueAsPlaylist
-                                type="button"
-                                title="Save server queue as playlist"
-                                aria-label="Save server queue as playlist"
-                                class="glass-btn glass-btn--ghost"
-                                disabled="@(queue?.Count == 0)">
-                            <i class="fas fa-save" aria-hidden="true"></i><span class="glass-btn-label">Save as Playlist</span>
-                        </button>
+                    <div class="hs-np-actions">
+                        <PlayControls />
                     </div>
                 </div>
-
-                @if (queue?.Any() == true)
+                @if (np is { IsStream: false })
                 {
-                    <div class="glass-list">
-                        @for (int i = 0; i < queue.Count; i++)
-                        {
-                            var song = queue[i];
-                            var index = i;
-                            var isCurrentSong = PlayerState.Status?.CurrentSong?.Name != null && song.Name == PlayerState.Status.CurrentSong.Name;
-
-                            <div class="glass-queue-item @(serverDraggedIndex == index ? "dragging" : "") @(serverDropTargetIndex == index ? "drop-target" : "")"
-                                 data-index="@index"
-                                 draggable="true"
-                                 @ondragstart="@(() => StartServerDrag(index))"
-                                 @ondragover="@((e) => HandleServerDragOver(e, index))"
-                                 @ondragover:preventDefault="true"
-                                 @ondrop="@(() => DropServer(index))"
-                                 @ondragenter="@(() => HandleServerDragEnter(index))"
-                                 @ondragleave="@(() => HandleServerDragLeave(index))"
-                                 @ondragend="@(() => HandleServerDragEnd())">
-                                <QueueItem SongViewModel="song"
-                                         Removed="removeFromQueue"
-                                         QueuePosition="@(index + 1)"
-                                         IsCurrentSong="@isCurrentSong" />
-                            </div>
-                        }
+                    <div>
+                        <div class="hs-progress hs-progress--lg" role="progressbar" aria-label="Song progress" aria-valuemin="0"
+                             aria-valuemax="@((int)(np.Elapsed + np.Remaining).TotalSeconds)" aria-valuenow="@((int)np.Elapsed.TotalSeconds)"
+                             aria-valuetext="@($"{formatTime(np.Elapsed)} of {formatTime(np.Elapsed + np.Remaining)}")">
+                            <div style="width:@((np.Percent * 100).ToString("F1", CultureInfo.InvariantCulture))%"></div>
+                        </div>
+                        <div class="hs-np-times"><span>@formatTime(np.Elapsed)</span><span>-@formatTime(np.Remaining)</span></div>
                     </div>
                 }
-                else
-                {
-                    <div class="glass-empty">
-                        <i class="fas fa-music" aria-hidden="true"></i>
-                        <div class="glass-row-title">No songs in server queue</div>
-                        <p class="mb-0">Use "Play on Server" from any play button to add songs here</p>
-                    </div>
-                }
+                <label class="hs-volume">
+                    <span class="visually-hidden">Volume</span>
+                    <i class="fas fa-volume-up" aria-hidden="true"></i>
+                    <input type="range" min="0" max="100" value="@volumeLevel" @oninput="onVolumeInput" @onchange="OnVolumeChanged" />
+                    <span class="glass-volume-value">@volumeLevel%</span>
+                </label>
+            </section>
+        }
+        else
+        {
+            <label class="glass glass-volume-card hs-volume">
+                <span class="visually-hidden">Volume</span>
+                <i class="fas fa-volume-up" aria-hidden="true"></i>
+                <input type="range" min="0" max="100" value="@volumeLevel" @oninput="onVolumeInput" @onchange="OnVolumeChanged" />
+                <span class="glass-volume-value">@volumeLevel%</span>
+            </label>
+        }
+
+        <div class="glass-queue-head">
+            <div class="glass-queue-head-text">
+                <h2 class="glass-section-title">Up next on the speaker</h2>
+                <div class="glass-hint">
+                    @CountText.Songs(queue.Count)
+                    @if (queue.Count > 1)
+                    {
+                        <span class="not-kiosk queue-hint-wide"> • drag or use the arrows to reorder</span><span class="queue-hint-phone"> • tap a song to move it</span>
+                    }
+                </div>
+            </div>
+            <div class="glass-page-actions">
+                <button @onclick=ShuffleQueue type="button" class="glass-btn glass-btn--ghost" disabled="@(queue.Count <= 1)" aria-label="Shuffle">
+                    <i class="fas fa-random" aria-hidden="true"></i><span class="glass-btn-label">Shuffle</span>
+                </button>
+                <button @onclick=ClearQueue type="button" class="glass-btn glass-btn--danger" disabled="@(queue.Count == 0)" aria-label="Clear queue">
+                    <i class="fas fa-trash" aria-hidden="true"></i><span class="glass-btn-label">Clear queue</span>
+                </button>
+                <button @onclick=saveQueueAsPlaylist type="button" class="glass-btn glass-btn--ghost" disabled="@(queue.Count == 0)" aria-label="Save as playlist">
+                    <i class="fas fa-save" aria-hidden="true"></i><span class="glass-btn-label">Save as playlist</span>
+                </button>
             </div>
         </div>
 
-        <!-- Local Queue Tab -->
-        <div class="tab-pane fade" id="local-queue" role="tabpanel" aria-labelledby="local-tab">
-            <div class="glass-page">
-                <LocalAudioPlayer />
-                <LocalQueueDisplay />
+        @if (clearedSnapshot is { } cleared)
+        {
+            <div class="glass hs-queue-undo" role="status">
+                <span>Cleared @CountText.Songs(cleared.Count) from the queue.</span>
+                <button type="button" class="glass-btn" @onclick="UndoClear">Undo</button>
             </div>
-        </div>
+        }
+
+        @if (queue.Count > 0)
+        {
+            <div class="glass-list">
+                @for (int i = 0; i < queue.Count; i++)
+                {
+                    var song = queue[i];
+                    var index = i;
+                    var isCurrentSong = currentPath is not null && string.Equals(song.Path, currentPath, StringComparison.Ordinal);
+
+                    <div class="glass-queue-item @(serverDraggedIndex == index ? "dragging" : "") @(serverDropTargetIndex == index ? "drop-target" : "")"
+                         data-index="@index"
+                         draggable="true"
+                         @ondragstart="@(() => StartServerDrag(index))"
+                         @ondragover="@((e) => HandleServerDragOver(e, index))"
+                         @ondragover:preventDefault="true"
+                         @ondrop="@(() => DropServer(index))"
+                         @ondragenter="@(() => HandleServerDragEnter(index))"
+                         @ondragleave="@(() => HandleServerDragLeave(index))"
+                         @ondragend="@(() => HandleServerDragEnd())">
+                        <QueueItem SongViewModel="song"
+                                   Removed="removeFromQueue"
+                                   QueuePosition="@(index + 1)"
+                                   IsCurrentSong="@isCurrentSong"
+                                   CanMoveUp="@(index > 0)"
+                                   CanMoveDown="@(index < queue.Count - 1)"
+                                   OnMoveUp="() => moveAsync(index, index - 1)"
+                                   OnMoveDown="() => moveAsync(index, index + 1)"
+                                   OnPlayNext="() => moveAsync(index, 0)" />
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="glass-empty">
+                <i class="fas fa-music" aria-hidden="true"></i>
+                <div class="glass-row-title">Nothing queued on the speaker</div>
+                <p class="mb-0">Tap ▶ on any song, album or playlist.</p>
+            </div>
+        }
+    </div>
+
+    <div class="glass-page not-kiosk" id="queue-panel-device" role="tabpanel" aria-labelledby="queue-tab-device" hidden="@(!deviceTab)">
+        <LocalAudioPlayer />
+        <LocalQueueDisplay />
     </div>
 </div>
 
+<ConfirmDialog @ref="dialog" />
+
 @code {
+    private static readonly TimeSpan undoWindow = TimeSpan.FromSeconds(10);
+
     // Server drag and drop variables
     private int serverDraggedIndex = -1;
     private int? serverDropTargetIndex = null;
 
-    int volumeLevel = 50;
-    bool isDraggingVolume;
+    private bool deviceTab;
+    private int volumeLevel = 50;
+    private bool isDraggingVolume;
+    private readonly List<SongViewModel> queue = [];
+    private ConfirmDialog? dialog;
+    private List<SongViewModel>? clearedSnapshot;
+    private CancellationTokenSource? undoTimer;
 
-    private async Task OnVolumeChanged(ChangeEventArgs e)
-    {
-        isDraggingVolume = false;
-        if (int.TryParse(e.Value?.ToString(), out var v))
-        {
-            try
-            {
-                await svc.SetVolumeAsync(v);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Failed to set volume to {volume}", v);
-            }
-        }
-    }
-
-    List<SongViewModel> queue = new();
+    private string? currentPath => PlayerState.Status?.CurrentSong?.Path;
 
     protected override async Task OnInitializedAsync()
     {
         PlayerState.StateChanged += OnStateChanged;
-        await refresh();
         svc.QueueChanged += OnQueueChanged;
-
-        // Subscribe to local queue changes to update tab counts
         localQueueService.QueueChanged += OnLocalQueueChanged;
+        volumeLevel = PlayerState.Volume;
+        await refreshAsync();
 
         try
         {
@@ -224,50 +214,128 @@
         }
     }
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+    private void onTabKeyDown(KeyboardEventArgs e)
     {
-        if (firstRender)
+        if (e.Key is "ArrowLeft" or "ArrowRight" or "Home" or "End")
         {
-            // Initialize Bootstrap tabs
-            await JSRuntime.InvokeVoidAsync("initializeTabs");
+            deviceTab = e.Key switch
+            {
+                "Home" => false,
+                "End" => true,
+                _ => !deviceTab,
+            };
+        }
+    }
+
+    private void onVolumeInput(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v))
+        {
+            volumeLevel = v;
+            isDraggingVolume = true;
+        }
+    }
+
+    private async Task OnVolumeChanged(ChangeEventArgs e)
+    {
+        isDraggingVolume = false;
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v))
+        {
+            await Toasts.RunAsync(() => svc.SetVolumeAsync(v), failure: "Couldn't change the volume");
         }
     }
 
     async Task saveQueueAsPlaylist()
     {
-        var newPlaylistName = String.Format("From Queue {0:ddd d MMM hh:mm tt}", DateTime.UtcNow.ToLocalTime());
-        foreach (var song in queue)
+        if (dialog is null || queue.Count == 0)
         {
-            if (!string.IsNullOrEmpty(song.Path))
-            {
-                try
-                {
-                    await svc.AddToPlaylistAsync(newPlaylistName, song.Path);
-                }
-                catch (Exception ex)
-                {
-                    logger.LogError(ex, "Failed to add song {songPath} to playlist {playlistName}", song.Path, newPlaylistName);
-                }
-            }
+            return;
+        }
+
+        var songs = queue.ToList();
+        var suggested = string.Format(CultureInfo.CurrentCulture, "Queue {0:ddd d MMM}", Time.GetLocalNow());
+        var name = await dialog.PromptAsync("Save as playlist", "Playlist name", suggested, "Save",
+            $"Saves the {CountText.Songs(songs.Count)} waiting in the queue. If the playlist already exists, they're added to the end.");
+        if (name is not null)
+        {
+            await PlaylistBulkAdd.AddAsync(svc, Toasts, logger, name, songs);
         }
     }
 
     async Task ShuffleQueue()
     {
-        await svc.ShuffleQueueAsync();
-        await refresh();
+        await Toasts.RunAsync(svc.ShuffleQueueAsync, "Queue shuffled", "Couldn't shuffle the queue");
+        await refreshAsync();
     }
 
+    // No confirm: clearing is instant and offers Undo for a few seconds instead.
     async Task ClearQueue()
     {
-        await svc.ClearQueueAsync();
-        await refresh();
+        var snapshot = queue.ToList();
+        if (await Toasts.RunAsync(svc.ClearQueueAsync, failure: "Couldn't clear the queue"))
+        {
+            clearedSnapshot = snapshot;
+            startUndoTimer();
+        }
+
+        await refreshAsync();
+    }
+
+    async Task UndoClear()
+    {
+        var snapshot = clearedSnapshot;
+        clearedSnapshot = null;
+        undoTimer?.Cancel();
+        if (snapshot is null)
+        {
+            return;
+        }
+
+        // Anything queued since the clear stays, after the restored songs.
+        var restored = snapshot.Concat(queue).ToList();
+        await Toasts.RunAsync(() => svc.UpdateQueueAsync(restored), $"Put back {CountText.Songs(snapshot.Count)}", "Couldn't put the queue back");
+        await refreshAsync();
+    }
+
+    private void startUndoTimer()
+    {
+        undoTimer?.Cancel();
+        undoTimer?.Dispose();
+        undoTimer = new CancellationTokenSource();
+        var token = undoTimer.Token;
+        _ = Task.Delay(undoWindow, token).ContinueWith(
+            _ => InvokeAsync(() =>
+            {
+                clearedSnapshot = null;
+                StateHasChanged();
+            }),
+            token,
+            TaskContinuationOptions.OnlyOnRanToCompletion,
+            TaskScheduler.Default);
     }
 
     async Task removeFromQueue(SongViewModel song)
     {
-        queue.Remove(song);
-        await svc.UpdateQueueAsync(queue);
+        var updated = queue.Where(s => !ReferenceEquals(s, song)).ToList();
+        await Toasts.RunAsync(() => svc.UpdateQueueAsync(updated), failure: $"Couldn't remove “{song.Name}”");
+        await refreshAsync();
+    }
+
+    // Touch-friendly reordering (HTML5 drag never starts from a touch).
+    async Task moveAsync(int from, int to)
+    {
+        if (from < 0 || from >= queue.Count || to < 0 || to >= queue.Count || from == to)
+        {
+            return;
+        }
+
+        var reordered = queue.ToList();
+        var song = reordered[from];
+        reordered.RemoveAt(from);
+        reordered.Insert(to, song);
+        var success = to == 0 && from > 1 ? $"“{song.Name}” plays next" : null;
+        await Toasts.RunAsync(() => svc.UpdateQueueAsync(reordered), success, "Couldn't reorder the queue");
+        await refreshAsync();
     }
 
     private void OnStateChanged() => InvokeAsync(() =>
@@ -275,31 +343,32 @@
         // Reflect volume changes from other clients or the physical knob, but not
         // while the user is actively dragging this slider.
         if (!isDraggingVolume)
+        {
             volumeLevel = PlayerState.Volume;
+        }
+
         StateHasChanged();
     });
 
-    private async void OnQueueChanged(object? sender, EventArgs e)
-    {
-        try
-        {
-            logger.LogInformation("The QueueChanged event was raised.  Refreshing.");
-            await refresh();
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Error handling queue change event");
-        }
-    }
+    private void OnQueueChanged(object? sender, EventArgs e) => _ = InvokeAsync(refreshAsync);
 
     private void OnLocalQueueChanged(object? sender, EventArgs e) => InvokeAsync(StateHasChanged);
 
-    async Task refresh()
+    // Reads the queue only; the player status (current song, volume) comes from PlayerStateService, which one poller owns.
+    async Task refreshAsync()
     {
-        queue.Clear();
-        queue.AddRange(await svc.GetPlayQueueAsync());
-        var status = await svc.GetStatusAsync();
-        PlayerState.UpdateStatus(status);
+        try
+        {
+            var latest = (await svc.GetPlayQueueAsync()).ToList();
+            queue.Clear();
+            queue.AddRange(latest);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Refreshing the queue failed");
+            Toasts.Error("Couldn't load the queue");
+        }
+
         StateHasChanged();
     }
 
@@ -307,11 +376,7 @@
         time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture);
 
     // Server queue drag and drop methods
-    private void StartServerDrag(int index)
-    {
-        serverDraggedIndex = index;
-        logger.LogInformation("Started dragging server queue item at index {index}", index);
-    }
+    private void StartServerDrag(int index) => serverDraggedIndex = index;
 
     private void HandleServerDragOver(DragEventArgs e, int index)
     {
@@ -347,41 +412,9 @@
 
     private async Task DropServer(int targetIndex)
     {
-        logger.LogInformation("Server drop called: draggedIndex={draggedIndex}, targetIndex={targetIndex}", serverDraggedIndex, targetIndex);
-
-        if (serverDraggedIndex < 0 || serverDraggedIndex >= queue.Count ||
-            targetIndex < 0 || targetIndex >= queue.Count ||
-            serverDraggedIndex == targetIndex)
-        {
-            logger.LogWarning("Invalid server drop operation: draggedIndex={draggedIndex}, targetIndex={targetIndex}, queueCount={count}",
-                serverDraggedIndex, targetIndex, queue.Count);
-            HandleServerDragEnd();
-            return;
-        }
-
-        try
-        {
-            logger.LogInformation("Moving server queue song from index {fromIndex} to {toIndex}", serverDraggedIndex, targetIndex);
-
-            // Update the local queue order
-            var song = queue[serverDraggedIndex];
-            queue.RemoveAt(serverDraggedIndex);
-            queue.Insert(targetIndex, song);
-
-            // Update the server with the new queue order
-            await svc.UpdateQueueAsync(queue);
-
-            logger.LogInformation("Successfully moved server queue song from index {fromIndex} to {toIndex}", serverDraggedIndex, targetIndex);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Error reordering server queue from index {draggedIndex} to {targetIndex}", serverDraggedIndex, targetIndex);
-            // Refresh the queue from server on error
-            await refresh();
-        }
-        finally
-        {
-            HandleServerDragEnd();        }
+        var from = serverDraggedIndex;
+        HandleServerDragEnd();
+        await moveAsync(from, targetIndex);
     }
 
     public void Dispose()
@@ -389,6 +422,7 @@
         PlayerState.StateChanged -= OnStateChanged;
         svc.QueueChanged -= OnQueueChanged;
         localQueueService.QueueChanged -= OnLocalQueueChanged;
+        undoTimer?.Cancel();
+        undoTimer?.Dispose();
     }
 }
-

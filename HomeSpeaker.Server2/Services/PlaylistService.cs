@@ -61,8 +61,10 @@ public class PlaylistService
             p.AlwaysShuffle,
             p.Songs.OrderBy(s => s.Order)
                    .Select(i => songsByPath.GetValueOrDefault(i.SongPath))
-                   .OfType<Shared.Song>()
-        ));
+                   .OfType<Shared.Song>())
+        {
+            AutoKind = p.AutoKind,
+        });
     }
 
     public Task AppendSongToPlaylistAsync(string playlistName, string songPath) =>

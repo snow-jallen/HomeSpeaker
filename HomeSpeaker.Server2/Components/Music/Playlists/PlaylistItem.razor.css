@@ -1,0 +1,25 @@
+.playlist-menu {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: 10000;
+    min-width: 200px;
+}
+
+.playlist-menu-danger {
+    color: #ffb4b4;
+}
+
+.playlist-auto-badge {
+    height: 22px;
+    margin-left: 8px;
+    padding: 0 8px;
+    font-size: 11px;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    vertical-align: middle;
+}
+
+.playlist-auto-rule {
+    margin: 0 0 8px;
+}

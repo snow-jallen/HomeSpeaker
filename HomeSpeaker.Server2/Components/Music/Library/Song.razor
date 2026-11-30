@@ -1,7 +1,9 @@
 @using HomeSpeaker.Server2.Services
+@using HomeSpeaker.Server2.Services.Ui
+@using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.JSInterop
 @inject HomeSpeakerService svc
-@inject ILogger<Song> logger
+@inject ToastState Toasts
 @inject IJSRuntime JsRuntime
 
 @if (SongViewModel == null)
@@ -16,7 +18,7 @@ else
                 <div class="glass-row-title">@SongViewModel.Name</div>
                 @if (ShowArtist && (!string.IsNullOrEmpty(SongViewModel.Artist) || !string.IsNullOrEmpty(SongViewModel.Album)))
                 {
-                    <div class="glass-row-sub">@(string.Join(" • ", new[] { SongViewModel.Artist, SongViewModel.Album }.Where(x => !string.IsNullOrEmpty(x))))</div>
+                    <div class="glass-row-sub">@RecentPlays.Subtitle(SongViewModel.Artist, SongViewModel.Album)</div>
                 }
                 @if (ShowFolder && !string.IsNullOrWhiteSpace(SongViewModel.Folder))
                 {
@@ -26,7 +28,7 @@ else
                 }
             </div>
             <div class="glass-row-actions">
-                <button @onclick:stopPropagation="true" @onclick=toggleDetailsView class="hs-icon-btn hs-icon-btn--filled" title="@(showDetails ? "Hide details" : "Show details")" aria-label="@(showDetails ? "Hide details" : "Show details")" aria-expanded="@(showDetails ? "true" : "false")">
+                <button @onclick:stopPropagation="true" @onclick=toggleDetailsView class="hs-icon-btn hs-icon-btn--filled song-details-btn" title="@(showDetails ? "Hide details" : "Show details")" aria-label="@($"{(showDetails ? "Hide" : "Show")} details for {SongViewModel.Name}")" aria-expanded="@(showDetails ? "true" : "false")">
                     <i class="fas @(showDetails ? "fa-chevron-up" : "fa-chevron-down")" aria-hidden="true"></i>
                 </button>
                 @* The menus sit inside the row, so their clicks must not reach the row's toggle. *@
@@ -43,9 +45,13 @@ else
                 <button class="glass-btn glass-btn--ghost" @onclick:stopPropagation="true" @onclick=toggleEditModalVisibility>
                     <i class="fas fa-pencil" aria-hidden="true"></i>Edit
                 </button>
-                <button class="glass-btn glass-btn--danger" @onclick:stopPropagation="true" @onclick=delete>
-                    <i class="fas fa-trash" aria-hidden="true"></i>Delete
-                </button>
+                <AuthorizeView Policy="Admin">
+                    <Authorized>
+                        <button class="glass-btn glass-btn--danger" @onclick:stopPropagation="true" @onclick=delete>
+                            <i class="fas fa-trash" aria-hidden="true"></i>Delete file
+                        </button>
+                    </Authorized>
+                </AuthorizeView>
             </div>
         }
     </div>
@@ -79,6 +85,8 @@ else
     </dialog>
 }
 
+<ConfirmDialog @ref="confirmDialog" />
+
 
 @code {
     [Parameter]
@@ -103,17 +111,30 @@ else
     private string editedName = string.Empty;
     private string editedArtist = string.Empty;
     private string editedAlbum = string.Empty;
+    private ConfirmDialog? confirmDialog;
 
     private void toggleDetailsView() => showDetails = !showDetails;
 
     async Task delete()
     {
-        bool confirmed = await JsRuntime.InvokeAsync<bool>("confirm", "Are you sure?");
-        if (confirmed && SongViewModel != null)
+        if (SongViewModel is not { } song || confirmDialog is null)
         {
-            await svc.DeleteSongAsync(SongViewModel.SongId);
-            await OnDeleted.InvokeAsync(SongViewModel.SongId);
+            return;
+        }
+
+        var confirmed = await confirmDialog.ConfirmAsync(
+            "Delete this song?",
+            $"Delete “{song.Name}” from the music folder? The file is removed from the speaker and this can't be undone.",
+            "Delete file");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        if (await Toasts.RunAsync(() => svc.DeleteSongAsync(song.SongId), $"Deleted “{song.Name}”", $"Couldn't delete “{song.Name}”"))
+        {
             showDetails = false;
+            await OnDeleted.InvokeAsync(song.SongId);
         }
     }
 
@@ -157,26 +178,19 @@ else
 
     async Task saveEdit()
     {
-        try
+        if (SongViewModel is not { } song)
         {
-            if (SongViewModel is null)
-            {
-                return;
-            }
+            return;
+        }
 
-            await svc.UpdateSongAsync(SongViewModel.SongId, editedName, editedArtist, editedAlbum);
-
-            // Update the local model
-            SongViewModel.Name = editedName;
-            SongViewModel.Artist = editedArtist;
-            SongViewModel.Album = editedAlbum;
-
+        var saved = await Toasts.RunAsync(() => svc.UpdateSongAsync(song.SongId, editedName, editedArtist, editedAlbum), "Song details saved", "Couldn't save the song details");
+        if (saved)
+        {
+            song.Name = editedName;
+            song.Artist = editedArtist;
+            song.Album = editedAlbum;
             isEditModalHidden = true;
             await OnUpdated.InvokeAsync();
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Error updating song");
         }
     }
 }
