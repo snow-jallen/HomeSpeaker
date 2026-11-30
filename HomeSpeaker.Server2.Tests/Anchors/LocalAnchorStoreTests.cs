@@ -36,7 +36,7 @@ public sealed class LocalAnchorStoreTests : IAsyncDisposable
             await db.Database.EnsureCreatedAsync();
         }
 
-        return new LocalAnchorStore(db, new FixedTimeProvider(now ?? noon, zone ?? TimeZoneInfo.Utc), notifier);
+        return new LocalAnchorStore(new TestDbContextFactory(connection), new FixedTimeProvider(now ?? noon, zone ?? TimeZoneInfo.Utc), notifier);
     }
 
     private static async Task<string> personAsync(LocalAnchorStore store, string name)
@@ -339,9 +339,8 @@ public sealed class LocalAnchorStoreTests : IAsyncDisposable
         await backdateAsync(walk, today.AddDays(-5));
         await first.RetireAnchorAsync(walk);
 
-        // Another page (its own DbContext) restores it...
-        await using var otherDb = new MusicContext(new DbContextOptionsBuilder<MusicContext>().UseSqlite(connection).Options);
-        var second = new LocalAnchorStore(otherDb, new FixedTimeProvider(noon, TimeZoneInfo.Utc), notifier);
+        // Another page (its own store) restores it...
+        var second = new LocalAnchorStore(new TestDbContextFactory(connection), new FixedTimeProvider(noon, TimeZoneInfo.Utc), notifier);
         await second.RestoreAnchorAsync(walk);
 
         // ...and this one, which retired it, now retires it again: it must see the restored anchor, not its own stale copy.

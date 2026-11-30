@@ -10,14 +10,15 @@ namespace HomeSpeaker.Server2.Services.PlaylistSuggestions;
 /// </summary>
 public sealed class PlaylistSuggestionService
 {
-    private readonly MusicContext db;
+    private readonly IDbContextFactory<MusicContext> dbFactory;
     private readonly Mp3Library library;
     private readonly PlaylistService playlists;
     private readonly TimeProvider timeProvider;
 
-    public PlaylistSuggestionService(MusicContext db, Mp3Library library, PlaylistService playlists, TimeProvider timeProvider)
+    // A context per call: this service lives as long as a Blazor circuit, which on a kiosk is days.
+    public PlaylistSuggestionService(IDbContextFactory<MusicContext> dbFactory, Mp3Library library, PlaylistService playlists, TimeProvider timeProvider)
     {
-        this.db = db;
+        this.dbFactory = dbFactory;
         this.library = library;
         this.playlists = playlists;
         this.timeProvider = timeProvider;
@@ -25,6 +26,7 @@ public sealed class PlaylistSuggestionService
 
     public async Task<IReadOnlyList<SuggestionPlaylistSummary>> GetPlaylistsAsync()
     {
+        await using var db = await dbFactory.CreateDbContextAsync();
         var counts = await db.PlaylistSuggestions
             .AsNoTracking()
             .GroupBy(s => new { s.PlaylistName, s.Status })
@@ -45,6 +47,7 @@ public sealed class PlaylistSuggestionService
     /// <summary>The playlist's suggestions in review order. Songs no longer in the library are left out.</summary>
     public async Task<IReadOnlyList<SuggestedSong>> GetSongsAsync(string playlistName)
     {
+        await using var db = await dbFactory.CreateDbContextAsync();
         var rows = await db.PlaylistSuggestions
             .AsNoTracking()
             .Where(s => s.PlaylistName == playlistName)
@@ -67,18 +70,20 @@ public sealed class PlaylistSuggestionService
     /// <summary>Sets one suggestion's status, adding the song to or removing it from the playlist to match.</summary>
     public async Task DecideAsync(int suggestionId, SuggestionStatus status)
     {
+        await using var db = await dbFactory.CreateDbContextAsync();
         var suggestion = await db.PlaylistSuggestions.FirstOrDefaultAsync(s => s.Id == suggestionId);
         if (suggestion is null || suggestion.Status == status)
         {
             return;
         }
 
-        await applyAsync(suggestion, status);
+        await applyAsync(db, suggestion, status);
     }
 
     /// <summary>Approves every suggestion still pending for the playlist; returns how many.</summary>
     public async Task<int> ApproveRemainingAsync(string playlistName)
     {
+        await using var db = await dbFactory.CreateDbContextAsync();
         var pending = await db.PlaylistSuggestions
             .Where(s => s.PlaylistName == playlistName && s.Status == SuggestionStatus.Pending)
             .OrderBy(s => s.SortOrder)
@@ -86,20 +91,20 @@ public sealed class PlaylistSuggestionService
             .ToListAsync();
         foreach (var suggestion in pending)
         {
-            await applyAsync(suggestion, SuggestionStatus.Approved);
+            await applyAsync(db, suggestion, SuggestionStatus.Approved);
         }
 
         return pending.Count;
     }
 
-    private async Task applyAsync(PlaylistSuggestion suggestion, SuggestionStatus status)
+    private async Task applyAsync(MusicContext db, PlaylistSuggestion suggestion, SuggestionStatus status)
     {
         var wasApproved = suggestion.Status == SuggestionStatus.Approved;
         suggestion.Status = status;
         suggestion.ReviewedUtc = status == SuggestionStatus.Pending ? null : timeProvider.GetUtcNow().UtcDateTime;
         await db.SaveChangesAsync();
 
-        if (status == SuggestionStatus.Approved && !wasApproved && !await isInPlaylistAsync(suggestion))
+        if (status == SuggestionStatus.Approved && !wasApproved && !await isInPlaylistAsync(db, suggestion))
         {
             await playlists.AppendSongToPlaylistAsync(suggestion.PlaylistName, suggestion.SongPath);
         }
@@ -109,7 +114,7 @@ public sealed class PlaylistSuggestionService
         }
     }
 
-    private Task<bool> isInPlaylistAsync(PlaylistSuggestion suggestion) =>
+    private static Task<bool> isInPlaylistAsync(MusicContext db, PlaylistSuggestion suggestion) =>
         db.PlaylistItems.AnyAsync(i => i.SongPath == suggestion.SongPath
             && db.Playlists.Any(p => p.Id == i.PlaylistId && p.Name == suggestion.PlaylistName));
 }

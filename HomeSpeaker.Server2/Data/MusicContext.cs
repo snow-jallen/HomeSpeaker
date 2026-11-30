@@ -10,6 +10,14 @@ public class MusicContext : DbContext
 
     }
 
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+    {
+        base.OnConfiguring(optionsBuilder);
+
+        // Every context, however it was built (the app's factory, tests, design-time tools), sets the per-connection PRAGMAs.
+        optionsBuilder.AddInterceptors(SqlitePragmaInterceptor.Instance);
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);

@@ -131,7 +131,10 @@ builder.Services.AddScoped<HomeSpeaker.Server2.Services.Anchors.RemoteAnchorStor
 // Reads Anchors:Source on every call, so changing the source in settings reaches pages that are already open.
 builder.Services.AddScoped<HomeSpeaker.Server2.Services.Anchors.IAnchorStore, HomeSpeaker.Server2.Services.Anchors.AnchorStoreSelector>();
 builder.Services.AddSignalR();
-builder.Services.AddDbContext<MusicContext>(options => options.UseSqlite(builder.Configuration["SqliteConnectionString"]));
+// Services that live as long as a Blazor circuit (days, on a kiosk) take IDbContextFactory<MusicContext> and open a
+// short-lived context per operation. AddDbContextFactory also registers MusicContext itself as scoped, so
+// request-scoped code (endpoints, the health check, background scopes) keeps injecting MusicContext.
+builder.Services.AddDbContextFactory<MusicContext>(options => options.UseSqlite(builder.Configuration["SqliteConnectionString"]));
 builder.Services.AddSingleton<IDataStore, OnDiskDataStore>();
 builder.Services.AddSingleton<IFileSource>(_ => new DefaultFileSource(builder.Configuration[ConfigKeys.MediaFolder] ?? throw new MissingConfigException(ConfigKeys.MediaFolder)));
 builder.Services.AddSingleton<ITagParser, DefaultTagParser>();
@@ -339,7 +342,8 @@ var app = builder.Build();
 
 AdminPinReset.Apply(app.Configuration, settingsSource?.Store, settingsSource?.Provider, app.Logger);
 
-// Configure SQLite for optimal performance
+// WAL is stored in the database file, so setting it once is enough. The per-connection PRAGMAs (synchronous, cache,
+// temp store, mmap) are applied on every connection open by SqlitePragmaInterceptor.
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<MusicContext>();
@@ -347,20 +351,11 @@ using (var scope = app.Services.CreateScope())
     {
         // WAL mode: Better concurrency, faster writes
         db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
-        // NORMAL synchronous mode: Faster, still safe
-        db.Database.ExecuteSqlRaw("PRAGMA synchronous=NORMAL;");
-        // 64MB cache for better performance
-        db.Database.ExecuteSqlRaw("PRAGMA cache_size=-64000;");
-        // Store temp tables in memory
-        db.Database.ExecuteSqlRaw("PRAGMA temp_store=MEMORY;");
-        // 256MB memory-mapped I/O for faster reads
-        db.Database.ExecuteSqlRaw("PRAGMA mmap_size=268435456;");
-
-        app.Logger.LogInformation("SQLite performance optimizations applied");
+        app.Logger.LogInformation("SQLite WAL mode set");
     }
     catch (Exception ex)
     {
-        app.Logger.LogWarning(ex, "Failed to apply SQLite optimizations, continuing with defaults");
+        app.Logger.LogWarning(ex, "Failed to set SQLite WAL mode, continuing with defaults");
     }
 }
 

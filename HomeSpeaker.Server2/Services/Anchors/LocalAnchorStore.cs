@@ -10,15 +10,17 @@ public sealed class LocalAnchorStore : IAnchorStore
     /// <summary>The longest range a board covers, in days.</summary>
     public const int MaxRangeDays = 92;
 
-    private readonly MusicContext db;
+    private readonly IDbContextFactory<MusicContext> dbFactory;
     private readonly TimeProvider timeProvider;
     private readonly AnchorChangeNotifier notifier;
     private readonly HttpAnchorFeed? feed;
     private readonly AnchorFeedSignal? feedSignal;
 
-    public LocalAnchorStore(MusicContext db, TimeProvider timeProvider, AnchorChangeNotifier notifier, HttpAnchorFeed? feed = null, AnchorFeedSignal? feedSignal = null)
+    // A context per call: pages hold this store for as long as their circuit lives (days, on a kiosk), and anchors
+    // change from other pages and devices meanwhile, so every call reads the current rows.
+    public LocalAnchorStore(IDbContextFactory<MusicContext> dbFactory, TimeProvider timeProvider, AnchorChangeNotifier notifier, HttpAnchorFeed? feed = null, AnchorFeedSignal? feedSignal = null)
     {
-        this.db = db;
+        this.dbFactory = dbFactory;
         this.timeProvider = timeProvider;
         this.notifier = notifier;
         this.feed = feed;
@@ -30,22 +32,24 @@ public sealed class LocalAnchorStore : IAnchorStore
     public async Task<AnchorBoardDto> GetBoardAsync(DateOnly? from = null, DateOnly? to = null, CancellationToken cancellationToken = default)
     {
         var (start, end) = Range(from, to, Today);
-        var (people, feedStatus) = await loadAsync(cancellationToken);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var (people, feedStatus) = await loadAsync(db, cancellationToken);
         return new AnchorBoardDto(Today, start, end, [.. people.Select(p => AnchorBoardBuilder.Person(p, start, end, Today))], feedStatus);
     }
 
     public async Task<AnchorPersonDto?> GetDayAsync(string personId, DateOnly? date = null, CancellationToken cancellationToken = default)
     {
         var day = date ?? Today;
-        var (people, _) = await loadAsync(cancellationToken);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var (people, _) = await loadAsync(db, cancellationToken);
         var person = people.FirstOrDefault(p => string.Equals(p.Id, personId, StringComparison.Ordinal));
         return person is null ? null : AnchorBoardBuilder.Person(person, day, day, Today);
     }
 
     /// <summary>Everyone here, with the feed's anchors merged in when a feed is configured and has answered.</summary>
-    private async Task<(IReadOnlyList<SourcePerson> People, AnchorFeedStatusDto? Feed)> loadAsync(CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<SourcePerson> People, AnchorFeedStatusDto? Feed)> loadAsync(MusicContext db, CancellationToken cancellationToken)
     {
-        IReadOnlyList<SourcePerson> local = [.. (await loadPeopleAsync(null, cancellationToken)).Select(AnchorBoardBuilder.FromEntity)];
+        IReadOnlyList<SourcePerson> local = [.. (await loadPeopleAsync(db, null, cancellationToken)).Select(AnchorBoardBuilder.FromEntity)];
         if (feed is not { IsConfigured: true } || await feed.GetAsync(Today, cancellationToken) is not { } snapshot)
         {
             return (local, null);
@@ -92,6 +96,7 @@ public sealed class LocalAnchorStore : IAnchorStore
             return new(AnchorResult.Invalid, Message: "That emoji is too long.");
         }
 
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var count = await db.AnchorPeople.CountAsync(cancellationToken);
         var usedColors = await db.AnchorPeople.Where(p => p.IsActive).Select(p => p.Color).ToListAsync(cancellationToken);
         var person = new AnchorPersonEntity
@@ -104,7 +109,6 @@ public sealed class LocalAnchorStore : IAnchorStore
         };
         db.AnchorPeople.Add(person);
         await db.SaveChangesAsync(cancellationToken);
-        db.ChangeTracker.Clear();
         notifier.NotifyChanged();
         return new(AnchorResult.Ok, AnchorBoardBuilder.Person(person, Today, Today, Today));
     }
@@ -116,7 +120,8 @@ public sealed class LocalAnchorStore : IAnchorStore
             return AnchorResult.ReadOnly;
         }
 
-        var person = await findPersonAsync(personId, cancellationToken);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var person = await findPersonAsync(db, personId, cancellationToken);
         if (person is null)
         {
             return AnchorResult.NotFound;
@@ -147,14 +152,15 @@ public sealed class LocalAnchorStore : IAnchorStore
             }
         }
 
-        return await saveAsync(cancellationToken);
+        return await saveAsync(db, cancellationToken);
     }
 
     public async Task<AnchorResult> OrderPeopleAsync(AnchorOrderRequest request, CancellationToken cancellationToken = default)
     {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var people = await db.AnchorPeople.ToListAsync(cancellationToken);
         applyOrder(people, request.Ids, p => AnchorInput.Id(p.Id), p => p.SortOrder, (p, order) => p.SortOrder = order);
-        return await saveAsync(cancellationToken);
+        return await saveAsync(db, cancellationToken);
     }
 
     public async Task<AnchorResult> ArchivePersonAsync(string personId, CancellationToken cancellationToken = default)
@@ -164,14 +170,15 @@ public sealed class LocalAnchorStore : IAnchorStore
             return AnchorResult.ReadOnly;
         }
 
-        var person = await findPersonAsync(personId, cancellationToken);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var person = await findPersonAsync(db, personId, cancellationToken);
         if (person is null)
         {
             return AnchorResult.NotFound;
         }
 
         person.IsActive = false;
-        return await saveAsync(cancellationToken);
+        return await saveAsync(db, cancellationToken);
     }
 
     public async Task<AnchorOutcome<AnchorDto>> CreateAnchorAsync(string personId, AnchorRequest request, CancellationToken cancellationToken = default)
@@ -181,7 +188,8 @@ public sealed class LocalAnchorStore : IAnchorStore
             return new(AnchorResult.ReadOnly, Message: "Add this person's anchors in the app they come from.");
         }
 
-        var person = await findPersonAsync(personId, cancellationToken);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var person = await findPersonAsync(db, personId, cancellationToken);
         if (person is null)
         {
             return new(AnchorResult.NotFound);
@@ -216,7 +224,6 @@ public sealed class LocalAnchorStore : IAnchorStore
         };
         db.Anchors.Add(anchor);
         await db.SaveChangesAsync(cancellationToken);
-        db.ChangeTracker.Clear();
         notifier.NotifyChanged();
 
         var dto = AnchorBoardBuilder.Person(new AnchorPersonEntity { Id = person.Id, Name = person.Name, Color = person.Color, Anchors = [anchor] }, Today, Today, Today).Anchors[0];
@@ -230,7 +237,8 @@ public sealed class LocalAnchorStore : IAnchorStore
             return AnchorResult.ReadOnly;
         }
 
-        var anchor = await findAnchorAsync(anchorId, cancellationToken);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var anchor = await findAnchorAsync(db, anchorId, cancellationToken);
         if (anchor is null)
         {
             return AnchorResult.NotFound;
@@ -253,10 +261,10 @@ public sealed class LocalAnchorStore : IAnchorStore
 
         if (request.Days is { } days)
         {
-            replacePeriods(anchor, AnchorPeriods.ChangeDays(periodsOf(anchor), days, Today));
+            replacePeriods(db, anchor, AnchorPeriods.ChangeDays(periodsOf(anchor), days, Today));
         }
 
-        return await saveAsync(cancellationToken);
+        return await saveAsync(db, cancellationToken);
     }
 
     public async Task<AnchorResult> OrderAnchorsAsync(string personId, AnchorOrderRequest request, CancellationToken cancellationToken = default)
@@ -266,7 +274,8 @@ public sealed class LocalAnchorStore : IAnchorStore
             return AnchorResult.ReadOnly;
         }
 
-        var person = await findPersonAsync(personId, cancellationToken);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var person = await findPersonAsync(db, personId, cancellationToken);
         if (person is null)
         {
             return AnchorResult.NotFound;
@@ -274,7 +283,7 @@ public sealed class LocalAnchorStore : IAnchorStore
 
         var anchors = await db.Anchors.Where(a => a.PersonId == person.Id).ToListAsync(cancellationToken);
         applyOrder(anchors, request.Ids, a => AnchorInput.Id(a.Id), a => a.SortOrder, (a, order) => a.SortOrder = order);
-        return await saveAsync(cancellationToken);
+        return await saveAsync(db, cancellationToken);
     }
 
     public Task<AnchorResult> RetireAnchorAsync(string anchorId, CancellationToken cancellationToken = default) =>
@@ -290,6 +299,7 @@ public sealed class LocalAnchorStore : IAnchorStore
             return await setFeedDoneAsync(feedAnchorId, date, request, cancellationToken);
         }
 
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         if (!AnchorInput.TryLocalId(anchorId, out var id) || !await db.Anchors.AnyAsync(a => a.Id == id, cancellationToken))
         {
             return AnchorResult.NotFound;
@@ -318,7 +328,7 @@ public sealed class LocalAnchorStore : IAnchorStore
         log.Done = request.Done;
         log.ClientUpdatedAt = clientUpdatedAt;
         log.UpdatedAt = now;
-        return await saveAsync(cancellationToken);
+        return await saveAsync(db, cancellationToken);
     }
 
     /// <summary>A tick on a feed's anchor: queued for the feed (shown as pending until it lands), never stored here.</summary>
@@ -351,8 +361,8 @@ public sealed class LocalAnchorStore : IAnchorStore
             return AnchorResult.ReadOnly;
         }
 
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         await AnchorFeedOutbox.EnqueueAsync(db, feedAnchorId, date, request.Done, request.ClientUpdatedAt ?? timeProvider.GetUtcNow(), timeProvider, cancellationToken);
-        db.ChangeTracker.Clear();
         feedSignal?.Wake();
         notifier.NotifyChanged();
         return AnchorResult.Ok;
@@ -367,17 +377,18 @@ public sealed class LocalAnchorStore : IAnchorStore
             return AnchorResult.ReadOnly;
         }
 
-        var anchor = await findAnchorAsync(anchorId, cancellationToken);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var anchor = await findAnchorAsync(db, anchorId, cancellationToken);
         if (anchor is null)
         {
             return AnchorResult.NotFound;
         }
 
-        replacePeriods(anchor, edit(periodsOf(anchor)));
-        return await saveAsync(cancellationToken);
+        replacePeriods(db, anchor, edit(periodsOf(anchor)));
+        return await saveAsync(db, cancellationToken);
     }
 
-    private void replacePeriods(AnchorEntity anchor, IReadOnlyList<AnchorPeriod> periods)
+    private static void replacePeriods(MusicContext db, AnchorEntity anchor, IReadOnlyList<AnchorPeriod> periods)
     {
         db.AnchorPeriods.RemoveRange(anchor.Periods);
         anchor.Periods = [.. periods.Select(toEntity)];
@@ -415,35 +426,28 @@ public sealed class LocalAnchorStore : IAnchorStore
         return -1;
     }
 
-    private async Task<AnchorResult> saveAsync(CancellationToken cancellationToken)
+    private async Task<AnchorResult> saveAsync(MusicContext db, CancellationToken cancellationToken)
     {
         await db.SaveChangesAsync(cancellationToken);
-
-        // A page keeps its DbContext for as long as it is open, and other pages change anchors meanwhile; forgetting
-        // what this one loaded makes its next edit read the current rows instead of its own stale copies.
-        db.ChangeTracker.Clear();
         notifier.NotifyChanged();
         return AnchorResult.Ok;
     }
 
-    private async Task<AnchorPersonEntity?> findPersonAsync(string personId, CancellationToken cancellationToken)
+    private static async Task<AnchorPersonEntity?> findPersonAsync(MusicContext db, string personId, CancellationToken cancellationToken)
     {
-        // Start every edit from the database, not from rows an earlier, rejected edit left tracked.
-        db.ChangeTracker.Clear();
         return AnchorInput.TryLocalId(personId, out var id)
             ? await db.AnchorPeople.FirstOrDefaultAsync(p => p.Id == id && p.IsActive, cancellationToken)
             : null;
     }
 
-    private async Task<AnchorEntity?> findAnchorAsync(string anchorId, CancellationToken cancellationToken)
+    private static async Task<AnchorEntity?> findAnchorAsync(MusicContext db, string anchorId, CancellationToken cancellationToken)
     {
-        db.ChangeTracker.Clear();
         return AnchorInput.TryLocalId(anchorId, out var id)
             ? await db.Anchors.Include(a => a.Periods).FirstOrDefaultAsync(a => a.Id == id, cancellationToken)
             : null;
     }
 
-    private async Task<List<AnchorPersonEntity>> loadPeopleAsync(int? onlyId, CancellationToken cancellationToken)
+    private async Task<List<AnchorPersonEntity>> loadPeopleAsync(MusicContext db, int? onlyId, CancellationToken cancellationToken)
     {
         var since = Today.AddDays(-AnchorBoardBuilder.StreakLookbackDays);
         var query = db.AnchorPeople

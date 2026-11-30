@@ -10,7 +10,7 @@ namespace HomeSpeaker.Server2.Services.MediaSearch;
 /// </summary>
 public sealed class MediaSearchService
 {
-    private readonly MusicContext dbContext;
+    private readonly IDbContextFactory<MusicContext> dbFactory;
     private readonly Mp3Library library;
     private readonly RadioStreamService radioStreams;
     private readonly PlaylistService playlists;
@@ -18,14 +18,14 @@ public sealed class MediaSearchService
     private readonly ILogger<MediaSearchService> logger;
 
     public MediaSearchService(
-        MusicContext dbContext,
+        IDbContextFactory<MusicContext> dbFactory,
         Mp3Library library,
         RadioStreamService radioStreams,
         PlaylistService playlists,
         IMusicPlayer player,
         ILogger<MediaSearchService> logger)
     {
-        this.dbContext = dbContext;
+        this.dbFactory = dbFactory;
         this.library = library;
         this.radioStreams = radioStreams;
         this.playlists = playlists;
@@ -113,7 +113,12 @@ public sealed class MediaSearchService
     {
         var candidates = new List<MediaCandidate>();
 
-        var playlistNames = await dbContext.Playlists.AsNoTracking().Select(p => p.Name).ToListAsync(cancellationToken);
+        List<string> playlistNames;
+        await using (var dbContext = await dbFactory.CreateDbContextAsync(cancellationToken))
+        {
+            playlistNames = await dbContext.Playlists.AsNoTracking().Select(p => p.Name).ToListAsync(cancellationToken);
+        }
+
         candidates.AddRange(playlistNames.Select(name => new MediaCandidate(MediaKind.Playlist, name, name)));
 
         var streams = await radioStreams.GetAllStreamsAsync();

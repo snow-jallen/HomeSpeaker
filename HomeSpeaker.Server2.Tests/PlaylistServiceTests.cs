@@ -126,7 +126,8 @@ public sealed class PlaylistServiceTests : IAsyncDisposable
             ],
         });
         await dbContext.SaveChangesAsync();
-        return new PlaylistService(dbContext, library, NullLogger<PlaylistService>.Instance, player, tracker);
+        dbContext.ChangeTracker.Clear();
+        return new PlaylistService(new TestDbContextFactory(connection), library, NullLogger<PlaylistService>.Instance, player, tracker);
     }
 
     private async Task<List<string>> playlistPathsAsync(string name) =>
