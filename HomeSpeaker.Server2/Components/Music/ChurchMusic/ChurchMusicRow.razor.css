@@ -1,0 +1,68 @@
+.church-row-art {
+    width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    object-fit: cover;
+    flex: none;
+}
+
+.church-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.church-row-progress {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.church-row-progress .glass-progress {
+    width: 140px;
+}
+
+.church-tracks {
+    margin: 0;
+    padding-left: 2.2em;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.church-track {
+    padding: 6px 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.church-track > span {
+    vertical-align: middle;
+}
+
+.church-track-title {
+    font-weight: 600;
+}
+
+.church-track-artists {
+    margin-left: 8px;
+    opacity: 0.65;
+    font-size: 0.9em;
+}
+
+.church-track-end {
+    float: right;
+    display: inline-flex;
+    gap: 10px;
+    align-items: center;
+    opacity: 0.75;
+    font-variant-numeric: tabular-nums;
+}
+
+.church-track-note {
+    font-style: italic;
+}
+
+.church-track-saved {
+    color: #7ee2a8;
+}

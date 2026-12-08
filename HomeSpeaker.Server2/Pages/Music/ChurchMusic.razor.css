@@ -1,0 +1,37 @@
+.church-downloads {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 16px;
+}
+
+.church-downloads-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.church-download-status .glass-progress {
+    width: 140px;
+}
+
+.church-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    margin-bottom: 12px;
+}
+
+.church-toolbar .glass-input {
+    flex: 1 1 220px;
+    max-width: 360px;
+}
+
+.church-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 20px;
+}

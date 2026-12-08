@@ -1,0 +1,222 @@
+@using HomeSpeaker.Server2.Services.ChurchMusic
+@using HomeSpeaker.Server2.Components.Music.Player
+@using Microsoft.AspNetCore.Components.Authorization
+@inject IChurchMusicCatalog Catalog
+@inject ILogger<ChurchMusicRow> Logger
+
+<div class="glass-group church-row">
+    <div class="glass-row @(expanded ? "is-active" : "")">
+        <button type="button" class="glass-row-toggle" @onclick="toggleAsync" aria-expanded="@(expanded ? "true" : "false")">
+            <i class="fas @(expanded ? "fa-chevron-down" : "fa-chevron-right") glass-row-chevron" aria-hidden="true"></i>
+            @if (Collection.CoverUrl is { } cover)
+            {
+                <img class="glass-row-art church-row-art" src="@cover" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+            }
+            <span class="glass-row-text">
+                <span class="glass-row-title">
+                    @Collection.Title
+                    @if (newSongs > 0)
+                    {
+                        <span class="glass-badge glass-badge--on" title="Songs added on the Church's site since this was downloaded">@newSongs new</span>
+                    }
+                </span>
+                <span class="glass-row-sub">@status</span>
+            </span>
+        </button>
+        <div class="glass-row-actions">
+            @if (playableName is { } playlist)
+            {
+                <PlayButtonWithDropdown PlaylistName="@playlist" />
+            }
+        </div>
+    </div>
+
+    @if (expanded)
+    {
+        <div class="glass-group-body church-row-body">
+            @if (loadError is not null)
+            {
+                <ErrorState Title="Couldn't read this collection" Detail="@loadError" OnRetry="loadAsync" />
+            }
+            else if (tracks is null)
+            {
+                <div class="glass-empty" role="status"><div class="glass-spinner" aria-hidden="true"></div>Reading the song list...</div>
+            }
+            else
+            {
+                var sungCount = tracks.Count(t => ChurchMusicAudioPicker.Pick(t, ChurchMusicVersion.Singing) is not null);
+                var accompanimentCount = tracks.Count(t => ChurchMusicAudioPicker.Pick(t, ChurchMusicVersion.Accompaniment) is not null);
+                <p class="glass-hint">
+                    @CountText.Songs(tracks.Count): @sungCount with singing, @accompanimentCount with accompaniment.
+                    <a href="@ChurchMusicUrls.CollectionPage(Collection.Slug)" target="_blank" rel="noopener noreferrer">View on the Church's site</a>
+                </p>
+
+                @if (sungCount + accompanimentCount == 0)
+                {
+                    <p class="glass-hint">There are no recordings here to download (only sheet music).</p>
+                }
+                else
+                {
+                    <AuthorizeView Policy="Admin">
+                        <Authorized>
+                            <div class="church-row-actions">
+                                @versionButton(ChurchMusicVersion.Singing, Sung, sungCount)
+                                @versionButton(ChurchMusicVersion.Accompaniment, Accompaniment, accompanimentCount)
+                            </div>
+                        </Authorized>
+                        <NotAuthorized>
+                            <p class="glass-hint"><a href="@($"unlock?returnUrl={Uri.EscapeDataString("/church-music")}")">Unlock with the admin PIN</a> to download.</p>
+                        </NotAuthorized>
+                    </AuthorizeView>
+                }
+
+                <ol class="church-tracks">
+                    @foreach (var track in tracks)
+                    {
+                        var saved = Sung.Has(track) || Accompaniment.Has(track);
+                        var duration = track.Audio.Select(a => a.Duration).FirstOrDefault(d => d > TimeSpan.Zero);
+                        <li class="church-track @(saved ? "is-saved" : "")" @key="track.Slug">
+                            <span class="church-track-title">@track.Title</span>
+                            @if (track.Artists is { } artists)
+                            {
+                                <span class="church-track-artists">@artists</span>
+                            }
+                            <span class="church-track-end">
+                                @if (track.Audio.Count == 0)
+                                {
+                                    <span class="church-track-note">No recording</span>
+                                }
+                                else if (duration > TimeSpan.Zero)
+                                {
+                                    <span>@duration.ToString(duration.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss", System.Globalization.CultureInfo.InvariantCulture)</span>
+                                }
+                                @if (saved)
+                                {
+                                    <i class="fas fa-check church-track-saved" role="img" aria-label="Saved" title="Saved on this speaker"></i>
+                                }
+                            </span>
+                        </li>
+                    }
+                </ol>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ChurchMusicCollection Collection { get; set; } = default!;
+
+    /// <summary>What's saved of the sung version.</summary>
+    [Parameter, EditorRequired] public ChurchMusicLocalCopy Sung { get; set; } = default!;
+
+    [Parameter, EditorRequired] public ChurchMusicLocalCopy Accompaniment { get; set; } = default!;
+
+    /// <summary>The song list when the page already read it (checking for new songs); otherwise the row reads it when opened.</summary>
+    [Parameter] public IReadOnlyList<ChurchMusicTrack>? Tracks { get; set; }
+
+    /// <summary>This collection's downloads that are waiting or running.</summary>
+    [Parameter] public IReadOnlyList<ChurchMusicDownload> Downloads { get; set; } = [];
+
+    [Parameter] public EventCallback<ChurchMusicVersion> OnDownload { get; set; }
+
+    [Parameter] public EventCallback<ChurchMusicDownload> OnCancel { get; set; }
+
+    bool expanded;
+    IReadOnlyList<ChurchMusicTrack>? loaded;
+    string? loadError;
+
+    IReadOnlyList<ChurchMusicTrack>? tracks => Tracks ?? loaded;
+
+    int newSongs => tracks is null ? 0
+        : (Sung.Exists ? Sung.NewSongs(tracks, ChurchMusicVersion.Singing) : 0)
+          + (Accompaniment.Exists ? Accompaniment.NewSongs(tracks, ChurchMusicVersion.Accompaniment) : 0);
+
+    string? playableName => Sung.PlaylistSongs > 0 ? Sung.PlaylistName
+        : Accompaniment.PlaylistSongs > 0 ? Accompaniment.PlaylistName
+        : null;
+
+    string status
+    {
+        get
+        {
+            if (Downloads.FirstOrDefault(d => d.Status == ChurchMusicDownloadStatus.Downloading) is { } running)
+            {
+                return running.Total == 0 ? "Reading the song list..." : $"Downloading {running.Processed} of {running.Total}...";
+            }
+
+            if (Downloads.Count > 0)
+            {
+                return "Waiting to download";
+            }
+
+            var have = new List<string>();
+            if (Sung.Exists)
+            {
+                have.Add(CountText.Songs(Sung.SongCount));
+            }
+
+            if (Accompaniment.Exists)
+            {
+                have.Add($"{CountText.Songs(Accompaniment.SongCount)} (accompaniment)");
+            }
+
+            return have.Count == 0 ? "Not downloaded" : "In your library: " + string.Join(", ", have);
+        }
+    }
+
+    async Task toggleAsync()
+    {
+        expanded = !expanded;
+        if (expanded && tracks is null)
+        {
+            await loadAsync();
+        }
+    }
+
+    async Task loadAsync()
+    {
+        loadError = null;
+        try
+        {
+            loaded = await Catalog.GetTracksAsync(Collection.Slug, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not read the songs of {Collection}", Collection.Slug);
+            loadError = "The Church's music site didn't answer. Check the speaker is online, then try again.";
+        }
+    }
+
+    RenderFragment versionButton(ChurchMusicVersion version, ChurchMusicLocalCopy local, int available) => __builder =>
+    {
+        if (available == 0 || tracks is null)
+        {
+            return;
+        }
+
+        var label = version == ChurchMusicVersion.Singing ? "singing" : "accompaniment";
+        var running = Downloads.FirstOrDefault(d => d.Version == version);
+        if (running is not null)
+        {
+            <span class="church-row-progress">
+                <progress class="glass-progress" value="@running.Progress" aria-label="@($"Downloading the {label}")"></progress>
+                <button type="button" class="glass-btn glass-btn--ghost" @onclick="() => OnCancel.InvokeAsync(running)">
+                    <i class="fas fa-xmark" aria-hidden="true"></i><span>Stop</span>
+                </button>
+            </span>
+            return;
+        }
+
+        var missing = local.NewSongs(tracks, version);
+        if (local.Exists && missing == 0)
+        {
+            <span class="glass-pill"><i class="fas fa-check" aria-hidden="true"></i> All @label saved</span>
+            return;
+        }
+
+        <button type="button" class="glass-btn" @onclick="() => OnDownload.InvokeAsync(version)">
+            <i class="fas fa-cloud-arrow-down" aria-hidden="true"></i>
+            <span>@(local.Exists ? $"Get {CountText.Of(missing, "new song")} ({label})" : $"Download {label} ({CountText.Songs(missing)})")</span>
+        </button>
+    };
+}

@@ -5,6 +5,7 @@ using HomeSpeaker.Server2.Data;
 using HomeSpeaker.Server2.Endpoints;
 using HomeSpeaker.Server2.Services;
 using HomeSpeaker.Server2.Services.AlbumArt;
+using HomeSpeaker.Server2.Services.ChurchMusic;
 using HomeSpeaker.Server2.Services.LiveActivities;
 using HomeSpeaker.Server2.Services.MediaSearch;
 using HomeSpeaker.Server2.Services.Photos;
@@ -99,6 +100,24 @@ builder.Services.AddSingleton<YoutubeService>();
 builder.Services.AddSingleton<HomeSpeaker.Server2.Services.YouTube.IYouTubeDownloader>(sp => sp.GetRequiredService<YoutubeService>());
 builder.Services.AddSingleton<HomeSpeaker.Server2.Services.YouTube.YouTubeDownloadQueue>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<HomeSpeaker.Server2.Services.YouTube.YouTubeDownloadQueue>());
+
+// Church Music (/church-music): albums and playlists from churchofjesuschrist.org/media/music, downloaded into playlists.
+builder.Services.AddHttpClient(ChurchMusicClient.HttpClientName, client =>
+{
+    client.BaseAddress = ChurchMusicUrls.Site;
+    client.DefaultRequestHeaders.UserAgent.ParseAdd(ChurchMusicClient.UserAgent);
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+builder.Services.AddHttpClient(ChurchMusicTrackDownloader.HttpClientName, client =>
+{
+    client.DefaultRequestHeaders.UserAgent.ParseAdd(ChurchMusicClient.UserAgent);
+    client.Timeout = TimeSpan.FromMinutes(10);
+});
+builder.Services.AddSingleton<IChurchMusicCatalog, ChurchMusicClient>();
+builder.Services.AddSingleton<IChurchMusicTrackDownloader, ChurchMusicTrackDownloader>();
+builder.Services.AddSingleton<IChurchMusicPlaylists, ChurchMusicPlaylists>();
+builder.Services.AddSingleton<ChurchMusicDownloadQueue>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ChurchMusicDownloadQueue>());
 if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
 {
     builder.Services.AddSingleton<WindowsMusicPlayer>();

@@ -1,0 +1,320 @@
+@page "/church-music"
+@using HomeSpeaker.Server2.Services.ChurchMusic
+@using HomeSpeaker.Server2.Services.Ui
+@using HomeSpeaker.Server2.Components.Music.ChurchMusic
+@using HomeSpeaker.Server2.Settings
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@implements IDisposable
+@inject IChurchMusicCatalog Catalog
+@inject ChurchMusicDownloadQueue Downloads
+@inject HomeSpeakerService Svc
+@inject IConfiguration Config
+@inject ToastState Toasts
+@inject AuthenticationStateProvider AuthenticationState
+@inject IAuthorizationService Authorization
+@inject ILogger<ChurchMusic> Logger
+
+<PageTitle>Home Speaker | Church Music</PageTitle>
+
+<div class="glass-page glass-page--church">
+    <div class="glass-page-header">
+        <h1 class="glass-title">Church Music</h1>
+        <div class="glass-page-actions">
+            <button type="button" class="glass-btn glass-btn--ghost" @onclick="refreshLocalAsync" title="Check this speaker's playlists and folders again">
+                <i class="fas fa-sync-alt" aria-hidden="true"></i><span>Refresh</span>
+            </button>
+        </div>
+    </div>
+
+    <p class="glass-hint">
+        Albums and playlists from the Church's <a href="https://www.churchofjesuschrist.org/media/music?lang=eng" target="_blank" rel="noopener noreferrer">music library</a>.
+        Download one and it becomes a playlist here, in Church Music/&lt;name&gt; in the music folder.
+    </p>
+
+    @{
+        var queue = Downloads.Snapshot();
+    }
+    @if (queue.Count > 0)
+    {
+        var finished = queue.Count(d => d.IsFinished);
+        <section class="church-downloads" aria-label="Downloads">
+            <div class="church-downloads-head">
+                <h2 class="glass-section-title">Downloads</h2>
+                @if (finished > 0)
+                {
+                    <button class="glass-btn glass-btn--ghost" type="button" @onclick="Downloads.ClearFinished">
+                        <i class="fas fa-broom" aria-hidden="true"></i><span>Clear finished</span>
+                    </button>
+                }
+            </div>
+            <div class="glass-list">
+                @foreach (var item in queue)
+                {
+                    <div class="glass-row" @key="item">
+                        <div class="glass-row-text">
+                            <div class="glass-row-title">@item.PlaylistName</div>
+                            <div class="glass-row-sub">@describe(item)</div>
+                        </div>
+                        <div class="glass-row-actions church-download-status">
+                            @if (item.Status == ChurchMusicDownloadStatus.Downloading)
+                            {
+                                <progress class="glass-progress" value="@item.Progress" aria-label="@($"Downloading {item.PlaylistName}")"></progress>
+                            }
+                            @if (!item.IsFinished)
+                            {
+                                <button type="button" class="hs-icon-btn hs-icon-btn--filled" @onclick="() => Downloads.Cancel(item)"
+                                        title="Stop" aria-label="@($"Stop downloading {item.PlaylistName}")">
+                                    <i class="fas fa-xmark" aria-hidden="true"></i>
+                                </button>
+                            }
+                            else if (item.Status == ChurchMusicDownloadStatus.Done && item.Failed == 0)
+                            {
+                                <span class="glass-row-done" role="img" aria-label="Done" title="Done"><i class="fas fa-check" aria-hidden="true"></i></span>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        </section>
+    }
+
+    @if (catalogError is not null)
+    {
+        <ErrorState Title="Couldn't read the Church's music library" Detail="@catalogError" OnRetry="loadAsync" />
+    }
+    else if (collections is null || local is null)
+    {
+        <div class="glass-empty" role="status"><div class="glass-spinner" aria-hidden="true"></div>Reading the Church's music library...</div>
+    }
+    else
+    {
+        var haveCount = collections.Count(c => has(c));
+        <div class="glass-toolbar church-toolbar">
+            <input type="search" class="glass-input" placeholder="Filter by name" aria-label="Filter albums and playlists by name"
+                   @bind="filter" @bind:event="oninput" />
+            <div class="glass-chip-row" role="group" aria-label="Show">
+                <button type="button" class="glass-chip @(show == Show.All ? "is-on" : "")" aria-pressed="@(show == Show.All ? "true" : "false")" @onclick="() => show = Show.All">All (@collections.Count)</button>
+                <button type="button" class="glass-chip @(show == Show.Missing ? "is-on" : "")" aria-pressed="@(show == Show.Missing ? "true" : "false")" @onclick="() => show = Show.Missing">Not downloaded (@(collections.Count - haveCount))</button>
+                <button type="button" class="glass-chip @(show == Show.Have ? "is-on" : "")" aria-pressed="@(show == Show.Have ? "true" : "false")" @onclick="() => show = Show.Have">In your library (@haveCount)</button>
+            </div>
+        </div>
+
+        @if (checkingNew)
+        {
+            <p class="glass-hint" role="status"><span class="glass-spinner glass-spinner--inline" aria-hidden="true"></span> Checking your downloaded collections for new songs...</p>
+        }
+
+        var visible = collections.Where(isVisible).ToList();
+        @if (visible.Count == 0)
+        {
+            <div class="glass-empty">
+                <i class="fas fa-church" aria-hidden="true"></i>
+                @(show == Show.Have && string.IsNullOrWhiteSpace(filter) ? "Nothing downloaded yet. Pick an album or playlist and download it." : "Nothing matches.")
+            </div>
+        }
+
+        @foreach (var section in visible.GroupBy(c => c.Section))
+        {
+            <section class="church-section" aria-label="@(section.Key.Length == 0 ? "Hymnbooks" : section.Key)" @key="section.Key">
+                <h2 class="glass-section-title">@(section.Key.Length == 0 ? "Hymnbooks" : section.Key)</h2>
+                <div class="glass-list">
+                    @foreach (var collection in section)
+                    {
+                        var copies = local[collection.Slug];
+                        <ChurchMusicRow @key="collection.Slug" Collection="collection" Sung="copies.Sung" Accompaniment="copies.Accompaniment"
+                                        Tracks="checkedTracks.GetValueOrDefault(collection.Slug)"
+                                        Downloads="queue.Where(d => d.Collection.Slug == collection.Slug && !d.IsFinished).ToList()"
+                                        OnDownload="v => downloadAsync(collection, v)" OnCancel="Downloads.Cancel" />
+                    }
+                </div>
+            </section>
+        }
+    }
+</div>
+
+@code {
+    enum Show { All, Missing, Have }
+
+    sealed record Copies(ChurchMusicLocalCopy Sung, ChurchMusicLocalCopy Accompaniment);
+
+    readonly CancellationTokenSource disposed = new();
+    IReadOnlyList<ChurchMusicCollection>? collections;
+    Dictionary<string, Copies>? local;
+    readonly Dictionary<string, IReadOnlyList<ChurchMusicTrack>> checkedTracks = new(StringComparer.Ordinal);
+    string? catalogError;
+    string filter = string.Empty;
+    Show show = Show.All;
+    bool checkingNew;
+    int finishedSeen;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Downloads.Changed += onDownloadsChanged;
+        finishedSeen = Downloads.Snapshot().Count(d => d.IsFinished);
+        await loadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await checkForNewSongsAsync();
+        }
+    }
+
+    async Task loadAsync()
+    {
+        catalogError = null;
+        try
+        {
+            collections = await Catalog.GetCollectionsAsync(disposed.Token);
+            await refreshLocalAsync();
+        }
+        catch (Exception ex) when (!disposed.IsCancellationRequested)
+        {
+            Logger.LogWarning(ex, "Could not read the Church music catalog");
+            catalogError = "The Church's music site didn't answer, or has changed. Check the speaker is online, then try again.";
+        }
+    }
+
+    async Task refreshLocalAsync()
+    {
+        if (collections is null)
+        {
+            return;
+        }
+
+        var playlists = (await Svc.GetPlaylistsAsync())
+            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Songs.Count(), StringComparer.OrdinalIgnoreCase);
+        var media = Config[ConfigKeys.MediaFolder] ?? "/music";
+        local = collections.ToDictionary(
+            c => c.Slug,
+            c => new Copies(
+                ChurchMusicLocalCopy.Read(media, c.Title, ChurchMusicVersion.Singing, playlists),
+                ChurchMusicLocalCopy.Read(media, c.Title, ChurchMusicVersion.Accompaniment, playlists)),
+            StringComparer.Ordinal);
+    }
+
+    // For each collection already here, read its song list so the row can say how many songs are new since.
+    async Task checkForNewSongsAsync()
+    {
+        if (collections is null || local is null)
+        {
+            return;
+        }
+
+        var toCheck = collections.Where(c => has(c) && !checkedTracks.ContainsKey(c.Slug)).ToList();
+        if (toCheck.Count == 0)
+        {
+            return;
+        }
+
+        checkingNew = true;
+        StateHasChanged();
+        try
+        {
+            foreach (var collection in toCheck)
+            {
+                try
+                {
+                    checkedTracks[collection.Slug] = await Catalog.GetTracksAsync(collection.Slug, disposed.Token);
+                }
+                catch (Exception ex) when (!disposed.IsCancellationRequested)
+                {
+                    Logger.LogInformation(ex, "Could not check {Collection} for new songs", collection.Slug);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (disposed.IsCancellationRequested)
+        {
+            return;
+        }
+        finally
+        {
+            checkingNew = false;
+        }
+
+        StateHasChanged();
+    }
+
+    async Task downloadAsync(ChurchMusicCollection collection, ChurchMusicVersion version)
+    {
+        if (!await AdminGate.IsAllowedAsync(AuthenticationState, Authorization))
+        {
+            Toasts.Error("Downloads are locked now (a PIN was set or changed). Reload the page and unlock with the PIN.");
+            return;
+        }
+
+        if (Downloads.Enqueue(collection, version) is { } refused)
+        {
+            Toasts.Error(refused);
+        }
+        else
+        {
+            Toasts.Show($"Downloading “{ChurchMusicNames.PlaylistName(collection.Title, version)}”. It keeps going if you leave this page.");
+        }
+    }
+
+    void onDownloadsChanged() => _ = InvokeAsync(async () =>
+    {
+        // When a download finishes, its folder and playlist changed: read them again.
+        var finished = Downloads.Snapshot().Count(d => d.IsFinished);
+        if (finished != finishedSeen)
+        {
+            finishedSeen = finished;
+            try
+            {
+                await refreshLocalAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "Could not refresh the local Church Music status");
+            }
+        }
+
+        StateHasChanged();
+    });
+
+    bool has(ChurchMusicCollection collection) =>
+        local is not null && local.TryGetValue(collection.Slug, out var copies) && (copies.Sung.Exists || copies.Accompaniment.Exists);
+
+    bool isVisible(ChurchMusicCollection collection) =>
+        (string.IsNullOrWhiteSpace(filter) ||
+         collection.Title.Contains(filter.Trim(), StringComparison.CurrentCultureIgnoreCase) ||
+         collection.Section.Contains(filter.Trim(), StringComparison.CurrentCultureIgnoreCase)) &&
+        show switch
+        {
+            Show.Missing => !has(collection),
+            Show.Have => has(collection),
+            _ => true,
+        };
+
+    static string describe(ChurchMusicDownload item)
+    {
+        var text = item.Status switch
+        {
+            ChurchMusicDownloadStatus.Queued => "Waiting",
+            ChurchMusicDownloadStatus.Downloading when item.Total == 0 => "Reading the song list...",
+            ChurchMusicDownloadStatus.Downloading => $"{item.Processed} of {item.Total}" + (item.Current is { } current ? $" · {current}" : ""),
+            ChurchMusicDownloadStatus.Cancelled => $"Stopped · {CountText.Songs(item.Saved)} saved",
+            ChurchMusicDownloadStatus.Failed => "Failed: " + item.Error,
+            _ => item.Saved == 0 ? "Nothing new to download" : $"{CountText.Songs(item.Saved)} saved",
+        };
+
+        if (item.IsFinished && item.Status != ChurchMusicDownloadStatus.Failed && item.Failed > 0)
+        {
+            text += $" · {item.Failed} failed (last: {item.Error})";
+        }
+
+        return text;
+    }
+
+    public void Dispose()
+    {
+        Downloads.Changed -= onDownloadsChanged;
+        disposed.Cancel();
+        disposed.Dispose();
+    }
+}
