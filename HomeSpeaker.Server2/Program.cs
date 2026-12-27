@@ -138,6 +138,10 @@ builder.Services.AddSingleton<IMusicPlayer>(services =>
 });
 builder.Services.AddSingleton<HomeSpeaker.Server2.Services.PlayingPlaylist.PlayingPlaylistTracker>();
 builder.Services.AddSingleton<Mp3Library>();
+builder.Services.AddSingleton<HomeSpeaker.Server2.Services.Loudness.VolumeLeveler>();
+builder.Services.AddSingleton<HomeSpeaker.Server2.Services.Loudness.IVolumeLeveler>(sp => sp.GetRequiredService<HomeSpeaker.Server2.Services.Loudness.VolumeLeveler>());
+builder.Services.AddSingleton<HomeSpeaker.Server2.Services.Loudness.ILoudnessMeter, HomeSpeaker.Server2.Services.Loudness.FfmpegLoudnessMeter>();
+builder.Services.AddHostedService<HomeSpeaker.Server2.Services.Loudness.LoudnessWorker>();
 builder.Services.AddSingleton<ResourceSampler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ResourceSampler>());
 builder.Services.AddHostedService<LifecycleEvents>();

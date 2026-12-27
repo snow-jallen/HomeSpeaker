@@ -531,6 +531,39 @@ namespace HomeSpeaker.Server2.Migrations
                     b.ToTable("RadioStreams");
                 });
 
+            modelBuilder.Entity("HomeSpeaker.Server2.Data.SongLoudness", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double?>("IntegratedLufs")
+                        .HasColumnType("REAL");
+
+                    b.Property<DateTime>("LastWriteUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("MeasuredUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Path")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double?>("TruePeakDb")
+                        .HasColumnType("REAL");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Path")
+                        .IsUnique();
+
+                    b.ToTable("SongLoudness");
+                });
+
             modelBuilder.Entity("HomeSpeaker.Server2.Data.AnchorEntity", b =>
                 {
                     b.HasOne("HomeSpeaker.Server2.Data.AnchorPersonEntity", "Person")

@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Globalization;
+using HomeSpeaker.Server2.Services.Loudness;
 using HomeSpeaker.Shared;
 
 namespace HomeSpeaker.Server2.Player;
@@ -8,9 +10,11 @@ public sealed class LinuxPlaybackLauncher : IPlaybackLauncher
 {
     private readonly AudioDeviceDetector audioDeviceDetector;
     private readonly ILogger logger;
+    private readonly IVolumeLeveler leveler;
 
-    public LinuxPlaybackLauncher(AudioDeviceDetector audioDeviceDetector, ILogger logger)
+    public LinuxPlaybackLauncher(AudioDeviceDetector audioDeviceDetector, ILogger logger, IVolumeLeveler? leveler = null)
     {
+        this.leveler = leveler ?? NoVolumeLeveler.Instance;
         this.audioDeviceDetector = audioDeviceDetector ?? throw new ArgumentNullException(nameof(audioDeviceDetector));
         this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -24,7 +28,10 @@ public sealed class LinuxPlaybackLauncher : IPlaybackLauncher
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        startInfo.ArgumentList.Add(song.Path ?? string.Empty);
+        foreach (var argument in SongArguments(song.Path, leveler.SongGainDb(song.Path)))
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
 
         // sox/play picks its output device from AUDIODEV.
         if (audioDeviceDetector.SelectedCard is { } card)
@@ -51,18 +58,48 @@ public sealed class LinuxPlaybackLauncher : IPlaybackLauncher
             RedirectStandardError = true,
         };
 
-        // Exit when the input ends (instead of idling silently) so PlaybackEngine can reconnect, and let
-        // VLC's HTTP access module reconnect by itself first.
-        startInfo.ArgumentList.Add("--play-and-exit");
-        startInfo.ArgumentList.Add("--http-reconnect");
-        if (audioDeviceDetector.SelectedCard is { } card)
+        foreach (var argument in StreamArguments(url, audioDeviceDetector.SelectedCard, leveler.NormalizeStreams))
         {
-            startInfo.ArgumentList.Add("--aout=alsa");
-            startInfo.ArgumentList.Add($"--alsa-audio-device=hw:{card}");
+            startInfo.ArgumentList.Add(argument);
         }
 
-        startInfo.ArgumentList.Add(url);
         return SystemPlaybackProcess.Start(startInfo, line => logger.LogDebug("vlc: {Data}", line), onExited, logger);
+    }
+
+    /// <summary>sox arguments for a song: the file, then the <c>gain</c> effect (dB) that evens its loudness out, when it has one.</summary>
+    public static IReadOnlyList<string> SongArguments(string? path, double? gainDb)
+    {
+        var arguments = new List<string> { path ?? string.Empty };
+        if (gainDb is { } gain)
+        {
+            arguments.Add("gain");
+            arguments.Add(gain.ToString("0.0", CultureInfo.InvariantCulture));
+        }
+
+        return arguments;
+    }
+
+    /// <summary>
+    /// cvlc arguments for a stream. Exit when the input ends (instead of idling silently) so PlaybackEngine can
+    /// reconnect, and let VLC's HTTP access module reconnect by itself first. <c>normvol</c> is VLC's running
+    /// volume normalizer, the only option for a stream whose loudness can't be measured ahead of time.
+    /// </summary>
+    public static IReadOnlyList<string> StreamArguments(string url, string? alsaCard, bool normalize)
+    {
+        var arguments = new List<string> { "--play-and-exit", "--http-reconnect" };
+        if (alsaCard is { } card)
+        {
+            arguments.Add("--aout=alsa");
+            arguments.Add($"--alsa-audio-device=hw:{card}");
+        }
+
+        if (normalize)
+        {
+            arguments.Add("--audio-filter=normvol");
+        }
+
+        arguments.Add(url);
+        return arguments;
     }
 
     public void KillStrays()

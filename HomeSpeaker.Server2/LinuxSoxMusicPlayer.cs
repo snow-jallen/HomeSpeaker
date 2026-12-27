@@ -1,6 +1,7 @@
 using CliWrap.Buffered;
 using HomeSpeaker.Server2.Player;
 using HomeSpeaker.Server2.Services;
+using HomeSpeaker.Server2.Services.Loudness;
 using HomeSpeaker.Shared;
 
 namespace HomeSpeaker.Server2;
@@ -59,7 +60,7 @@ public class LinuxSoxMusicPlayer : IMusicPlayer, IDisposable
     private int redetectInProgress;
     private long lastRedetectUtcTicks;
 
-    public LinuxSoxMusicPlayer(ILogger<LinuxSoxMusicPlayer> logger, Mp3Library library, ILoggerFactory loggerFactory, AudioDeviceDetector audioDeviceDetector, TimeProvider timeProvider)
+    public LinuxSoxMusicPlayer(ILogger<LinuxSoxMusicPlayer> logger, Mp3Library library, ILoggerFactory loggerFactory, AudioDeviceDetector audioDeviceDetector, TimeProvider timeProvider, IVolumeLeveler leveler)
     {
         ArgumentNullException.ThrowIfNull(loggerFactory);
         this.logger = logger;
@@ -67,7 +68,7 @@ public class LinuxSoxMusicPlayer : IMusicPlayer, IDisposable
         this.audioDeviceDetector = audioDeviceDetector;
         this.timeProvider = timeProvider;
         engine = new PlaybackEngine(
-            new LinuxPlaybackLauncher(audioDeviceDetector, loggerFactory.CreateLogger<LinuxPlaybackLauncher>()),
+            new LinuxPlaybackLauncher(audioDeviceDetector, loggerFactory.CreateLogger<LinuxPlaybackLauncher>(), leveler),
             timeProvider,
             loggerFactory.CreateLogger<PlaybackEngine>(),
             new IcyMetadataReader(loggerFactory.CreateLogger<IcyMetadataReader>()));

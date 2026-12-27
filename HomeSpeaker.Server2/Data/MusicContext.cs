@@ -44,4 +44,5 @@ public class MusicContext : DbContext
     public DbSet<AlbumArtDismissal> AlbumArtDismissals { get; set; }
     public DbSet<BluetoothSensorReadingEntity> BluetoothSensorReadings { get; set; }
     public DbSet<PlaylistSuggestion> PlaylistSuggestions { get; set; }
+    public DbSet<SongLoudness> SongLoudness { get; set; }
 }
