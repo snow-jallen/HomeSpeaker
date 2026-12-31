@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using HomeSpeaker.Server2.Services.Photos;
+using HomeSpeaker.Server2.Tests.Player;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -61,8 +62,8 @@ public sealed class VideoPrefetcherTests : IDisposable
         library = new PhotoLibrary(store, new FixedTimeProvider(new DateTimeOffset(2026, 10, 13, 12, 0, 0, TimeSpan.Zero)), new Random(3));
     }
 
-    private VideoPrefetcher createPrefetcher(TimeSpan? headerTimeout = null, TimeSpan? inactivityTimeout = null, Func<long?>? freeSpace = null) =>
-        new(library!, store, immich, Options.Create(options), TimeProvider.System, coordinator, log)
+    private VideoPrefetcher createPrefetcher(TimeSpan? headerTimeout = null, TimeSpan? inactivityTimeout = null, Func<long?>? freeSpace = null, TimeProvider? clock = null) =>
+        new(library!, store, immich, Options.Create(options), clock ?? TimeProvider.System, coordinator, log)
         {
             HeaderTimeout = headerTimeout ?? TimeSpan.FromSeconds(30),
             InactivityTimeout = inactivityTimeout ?? TimeSpan.FromSeconds(30),
@@ -304,16 +305,17 @@ public sealed class VideoPrefetcherTests : IDisposable
         options.VideoPrefetchMaxMB = 5;
         var target = upcoming()[0];
 
-        // Six 64 KB chunks, one every 100 ms: about 600 ms in total, past the 400 ms inactivity timeout, but never silent
-        // that long. The gap between them is wide (300 ms) because this runs on wall-clock time and CI runners stall.
+        // Six 64 KB chunks, one every 20 s: two minutes in total, past the 30 s inactivity timeout, but never silent that
+        // long. The clock only moves when a chunk is read, so a stalled CI runner can't trip the timeout.
+        var clock = new TimerTimeProvider();
         immich.OpenVideo = (_, _) =>
         {
-            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new UnknownLengthContent(6 * 64 * 1024, chunkDelay: TimeSpan.FromMilliseconds(100)) };
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new UnknownLengthContent(6 * 64 * 1024, beforeChunk: () => clock.Advance(TimeSpan.FromSeconds(20))) };
             response.Content.Headers.ContentType = MediaTypeHeaderValue.Parse("video/mp4");
             return Task.FromResult(response);
         };
 
-        await createPrefetcher(inactivityTimeout: TimeSpan.FromMilliseconds(400)).RunOnceAsync(CancellationToken.None);
+        await createPrefetcher(inactivityTimeout: TimeSpan.FromSeconds(30), clock: clock).RunOnceAsync(CancellationToken.None);
 
         Assert.True(store.HasVideo(target));
         Assert.DoesNotContain(log.Entries, e => e.Level == LogLevel.Warning);
@@ -709,7 +711,7 @@ public sealed class VideoPrefetcherTests : IDisposable
     }
 
     /// <summary>A body that reports no Content-Length, streamed in chunks.</summary>
-    private sealed class UnknownLengthContent(long totalBytes, Action? onFirstChunk = null, bool stallAfterFirstChunk = false, TimeSpan chunkDelay = default) : HttpContent
+    private sealed class UnknownLengthContent(long totalBytes, Action? onFirstChunk = null, bool stallAfterFirstChunk = false, Action? beforeChunk = null) : HttpContent
     {
         protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
         {
@@ -723,7 +725,7 @@ public sealed class VideoPrefetcherTests : IDisposable
         protected override async Task<Stream> CreateContentReadStreamAsync()
         {
             await Task.CompletedTask;
-            return new ChunkStream(totalBytes, onFirstChunk, stallAfterFirstChunk, chunkDelay);
+            return new ChunkStream(totalBytes, onFirstChunk, stallAfterFirstChunk, beforeChunk);
         }
 
         protected override bool TryComputeLength(out long length)
@@ -733,7 +735,7 @@ public sealed class VideoPrefetcherTests : IDisposable
         }
     }
 
-    private sealed class ChunkStream(long totalBytes, Action? onFirstChunk, bool stallAfterFirstChunk = false, TimeSpan chunkDelay = default) : Stream
+    private sealed class ChunkStream(long totalBytes, Action? onFirstChunk, bool stallAfterFirstChunk = false, Action? beforeChunk = null) : Stream
     {
         private long sent;
 
@@ -752,10 +754,7 @@ public sealed class VideoPrefetcherTests : IDisposable
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             }
 
-            if (chunkDelay > TimeSpan.Zero)
-            {
-                await Task.Delay(chunkDelay, cancellationToken);
-            }
+            beforeChunk?.Invoke();
 
             if (sent == 0)
             {

@@ -194,10 +194,11 @@ public sealed class VideoPrefetcher : BackgroundService
         }
 
         // One token covers the header wait and every body read: armed with the header timeout, then re-armed before each read.
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lease.Token);
+        // Linked to the lease by hand because CreateLinkedTokenSource can't take a TimeProvider.
+        using var timeout = new CancellationTokenSource(HeaderTimeout, timeProvider);
+        using var leaseLink = lease.Token.Register(timeout.Cancel);
         try
         {
-            timeout.CancelAfter(HeaderTimeout);
             using var response = await immich.OpenVideoAsync(assetId, null, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
