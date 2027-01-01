@@ -61,7 +61,7 @@ services:
   airplay-receiver:
     profiles: [airplay]
     # Pinned (AirPlay 2 build); Dependabot proposes newer tags. Needs host networking for AirPlay discovery.
-    image: mikebrady/shairport-sync:5.6.3
+    image: mikebrady/shairport-sync:5.9
     container_name: homespeaker-airplay
     restart: unless-stopped
     logging: *logging
